@@ -50,11 +50,19 @@ def load_run_config(config_path: str | Path = "config.yaml") -> RunConfig:
     with path.open("r", encoding="utf-8") as stream:
         parameters = yaml.safe_load(stream) or {}
 
-    # Load locators from separate file
-    locators_path = Path("locators.yaml")
-    if locators_path.exists():
-        with locators_path.open("r", encoding="utf-8") as loc_stream:
-            parameters["locators"] = yaml.safe_load(loc_stream) or {}
+    # Load locators via LocatorRegistryService
+    from .locator_sync import LocatorRegistryService
+
+    remote_url = str(parameters.get("remote_locators_url") or os.getenv("LOCATOR_MANIFEST_URL", "")).strip()
+    auto_update = bool(parameters.get("auto_update_locators", False))
+    registry = LocatorRegistryService(
+        local_path=Path("locators.yaml"),
+        remote_url=remote_url,
+        auto_update=auto_update,
+    )
+    if remote_url:
+        registry.sync_remote()
+    parameters["locators"] = registry.export_raw()
 
     for env_key, config_key in ENV_TO_CONFIG_KEY.items():
         env_value = os.getenv(env_key)

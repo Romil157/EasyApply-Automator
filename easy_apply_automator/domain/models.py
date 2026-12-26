@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -89,6 +90,14 @@ class AppConfig:
     results_filename: str = "results.json"
     events_filename: str = "logs/events.jsonl"
     cookies_path: str = ".auth/linkedin_cookies.json"
+    profile_id: str = "default"
+    enable_external_ats: bool = False
+    allowed_ats_providers: list[str] = field(default_factory=lambda: ["greenhouse", "lever"])
+    remote_locators_url: str = ""
+    auto_update_locators: bool = False
+    self_healing_enabled: bool = True
+    follow_company: bool = False
+    follow_company_required: bool = False
     performance_mode: PerformanceModeConfig = field(default_factory=PerformanceModeConfig)
     runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
 
@@ -201,6 +210,20 @@ class AppConfig:
             cookies_path=str(
                 Path(parameters.get("cookies_path", ".auth/linkedin_cookies.json")).expanduser()
             ),
+            profile_id=str(parameters.get("profile_id", "default")).strip() or "default",
+            enable_external_ats=_to_bool(parameters.get("enable_external_ats", False), default=False),
+            allowed_ats_providers=[
+                str(p)
+                for p in parameters.get("allowed_ats_providers", ["greenhouse", "lever"])
+                if p
+            ],
+            remote_locators_url=str(
+                parameters.get("remote_locators_url") or os.getenv("LOCATOR_MANIFEST_URL", "")
+            ).strip(),
+            auto_update_locators=_to_bool(parameters.get("auto_update_locators", False), default=False),
+            self_healing_enabled=_to_bool(parameters.get("self_healing_enabled", True), default=True),
+            follow_company=_to_bool(parameters.get("follow_company", False), default=False),
+            follow_company_required=_to_bool(parameters.get("follow_company_required", False), default=False),
             performance_mode=perf_mode,
             runtime=runtime,
         )
