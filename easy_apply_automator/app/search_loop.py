@@ -21,6 +21,7 @@ class SearchLoopMixin:
     appliedJobIDs: list[str]
     locator: dict[str, tuple[str, str]]
     _seen_session_job_ids: set[str]
+    _seen_session_role_keys: set[tuple[str, str]]
 
     def _maybe_take_short_break(self, source: str) -> None:
         pass
@@ -438,7 +439,7 @@ class SearchLoopMixin:
         if not hasattr(self, "_seen_session_job_ids"):
             self._seen_session_job_ids = set()
         if not hasattr(self, "_seen_session_role_keys"):
-            self._seen_session_role_keys: set[tuple[str, str]] = set()
+            self._seen_session_role_keys = set()
 
         perf_mode = (
             getattr(getattr(self, "config", None), "performance_mode", None)
@@ -550,7 +551,7 @@ class SearchLoopMixin:
         if not hasattr(self, "_seen_session_job_ids"):
             self._seen_session_job_ids = set()
         if not hasattr(self, "_seen_session_role_keys"):
-            self._seen_session_role_keys: set[tuple[str, str]] = set()
+            self._seen_session_role_keys = set()
 
         card_titles = self._extract_card_titles()
 
