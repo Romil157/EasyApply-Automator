@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>EasyApply Automator – Candidate Onboarding Wizard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-dark: #080c14;
+      --card-bg: rgba(17, 24, 39, 0.75);
+      --card-border: rgba(255, 255, 255, 0.08);
+      --card-hover: rgba(30, 41, 59, 0.85);
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --primary: #6366f1;
+      --primary-glow: rgba(99, 102, 241, 0.35);
+      --accent: #06b6d4;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --radius-lg: 16px;
+      --radius-md: 10px;
+      --radius-sm: 6px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: var(--bg-dark);
+      background-image: 
+        radial-gradient(circle at 15% 15%, rgba(99, 102, 241, 0.12) 0%, transparent 40%),
+        radial-gradient(circle at 85% 85%, rgba(6, 182, 212, 0.1) 0%, transparent 40%);
+      color: var(--text-main);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      background: rgba(11, 15, 25, 0.8);
+      backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--card-border);
+      padding: 16px 32px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      position: sticky;
+      top: 0;
+      z-index: 100;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .logo-badge {
+      width: 40px;
+      height: 40px;
+      border-radius: var(--radius-md);
+      background: linear-gradient(135deg, #6366f1, #06b6d4);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: 'Outfit', sans-serif;
+      font-weight: 800;
+      font-size: 20px;
+      color: white;
+      box-shadow: 0 0 20px var(--primary-glow);
+    }
+
+    .brand-title {
+      font-family: 'Outfit', sans-serif;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+    }
+
+    .brand-title span {
+      background: linear-gradient(135deg, #818cf8, #38bdf8);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .main-container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 32px 24px;
+      width: 100%;
+      flex: 1;
+    }
+
+    .hero-banner {
+      text-align: center;
+      margin-bottom: 32px;
+    }
+
+    .hero-banner h1 {
+      font-family: 'Outfit', sans-serif;
+      font-size: 32px;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+
+    .hero-banner p {
+      color: var(--text-muted);
+      font-size: 15px;
+      max-width: 650px;
+      margin: 0 auto;
+    }
+
+    .grid-layout {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 24px;
+      margin-bottom: 32px;
+    }
+
+    @media (max-width: 900px) {
+      .grid-layout {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .card {
+      background: var(--card-bg);
+      backdrop-filter: blur(12px);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-lg);
+      padding: 24px;
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
+    }
+
+    .card-title {
+      font-family: 'Outfit', sans-serif;
+      font-size: 18px;
+      font-weight: 600;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Dropzone */
+    .dropzone {
+      border: 2px dashed rgba(99, 102, 241, 0.4);
+      border-radius: var(--radius-md);
+      padding: 36px 20px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.25s ease;
+      background: rgba(99, 102, 241, 0.04);
+      position: relative;
+    }
+
+    .dropzone.dragover {
+      border-color: var(--primary);
+      background: rgba(99, 102, 241, 0.12);
+      transform: scale(1.01);
+    }
+
+    .dropzone-icon {
+      font-size: 32px;
+      color: var(--primary);
+      margin-bottom: 12px;
+    }
+
+    .dropzone-title {
+      font-weight: 600;
+      font-size: 16px;
+      margin-bottom: 4px;
+    }
+
+    .dropzone-subtitle {
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .file-input {
+      display: none;
+    }
+
+    /* Forms & Inputs */
+    .form-group {
+      margin-bottom: 14px;
+    }
+
+    .form-label {
+      display: block;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .form-control {
+      width: 100%;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-sm);
+      padding: 10px 14px;
+      color: var(--text-main);
+      font-size: 14px;
+      font-family: inherit;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+
+    .form-control:focus {
+      border-color: var(--primary);
+    }
+
+    .form-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    /* Buttons */
+    .btn {
+      padding: 10px 20px;
+      border-radius: var(--radius-sm);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      border: none;
+      transition: all 0.2s ease;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      text-decoration: none;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #6366f1, #4f46e5);
+      color: white;
+      box-shadow: 0 4px 12px var(--primary-glow);
+    }
+
+    .btn-primary:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 6px 18px var(--primary-glow);
+    }
+
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.08);
+      color: white;
+      border: 1px solid var(--card-border);
+    }
+
+    .btn-secondary:hover {
+      background: rgba(255, 255, 255, 0.14);
+    }
+
+    .btn-success {
+      background: linear-gradient(135deg, #10b981, #059669);
+      color: white;
+    }
+
+    .btn-block {
+      width: 100%;
+    }
+
+    /* Skills Grid */
+    .skills-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+      gap: 10px;
+      max-height: 380px;
+      overflow-y: auto;
+      padding-right: 6px;
+    }
+
+    .skill-card {
+      background: rgba(0, 0, 0, 0.25);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-sm);
+      padding: 8px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .skill-name {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-main);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin-right: 8px;
+    }
+
+    .skill-input {
+      width: 48px;
+      background: rgba(0, 0, 0, 0.4);
+      border: 1px solid var(--card-border);
+      border-radius: 4px;
+      color: var(--accent);
+      font-weight: 600;
+      text-align: center;
+      padding: 4px;
+      font-size: 13px;
+    }
+
+    /* Markdown Editor */
+    .markdown-box {
+      width: 100%;
+      height: 220px;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-sm);
+      padding: 12px;
+      color: var(--text-main);
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      resize: vertical;
+      outline: none;
+    }
+
+    /* Status indicator */
+    .badge {
+      display: inline-block;
+      padding: 4px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .badge-info {
+      background: rgba(99, 102, 241, 0.15);
+      color: #818cf8;
+      border: 1px solid rgba(99, 102, 241, 0.3);
+    }
+
+    .badge-success {
+      background: rgba(16, 185, 129, 0.15);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+
+    #toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      padding: 14px 24px;
+      background: rgba(17, 24, 39, 0.95);
+      border: 1px solid var(--primary);
+      box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+      border-radius: var(--radius-md);
+      color: white;
+      font-size: 14px;
+      display: none;
+      z-index: 1000;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="brand">
+      <div class="logo-badge">EA</div>
+      <div class="brand-title">EasyApply <span>Automator</span></div>
+    </div>
+    <div class="header-actions">
+      <a href="/" class="btn btn-secondary" style="padding: 6px 14px; font-size: 13px;">Return to Dashboard</a>
+    </div>
+  </header>
+
+  <div class="main-container">
+    <div class="hero-banner">
+      <h1>Zero-Friction Candidate Onboarding</h1>
+      <p>Upload a resume in PDF, DOCX, Markdown, or Plain Text format. The engine extracts candidate identity, contact information, and skill-years, and configures the workspace automatically.</p>
+    </div>
+
+    <!-- Upload & Provider Test Section -->
+    <div class="grid-layout">
+      <!-- Upload Card -->
+      <div class="card">
+        <div class="card-title">
+          <span>1. Ingest Resume Document</span>
+          <span id="file-status" class="badge badge-info">Awaiting Document</span>
+        </div>
+        <div class="dropzone" id="dropzone" onclick="document.getElementById('resume-file').click()">
+          <div class="dropzone-icon">+</div>
+          <div class="dropzone-title">Click to upload or drag and drop</div>
+          <div class="dropzone-subtitle">Supported formats: PDF, DOCX, Markdown (.md), Plain Text (.txt)</div>
+          <input type="file" id="resume-file" class="file-input" accept=".pdf,.docx,.txt,.md" onchange="handleFileSelected(this)">
+        </div>
+        <div style="margin-top: 14px; display: flex; justify-content: space-between; align-items: center;">
+          <span id="selected-filename" style="font-size: 13px; color: var(--text-muted);">No file selected</span>
+          <button id="btn-extract" class="btn btn-primary" onclick="uploadAndExtract()" disabled>Extract & Parse</button>
+        </div>
+      </div>
+
+      <!-- AI Provider Connectivity Card -->
+      <div class="card">
+        <div class="card-title">
+          <span>AI Engine Verification</span>
+          <span id="llm-badge" class="badge badge-info">Checking Provider</span>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Provider</label>
+            <input type="text" id="ai-provider" class="form-control" placeholder="auto (gemini / groq / openai / anthropic / ollama)">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Model</label>
+            <input type="text" id="ai-model" class="form-control" placeholder="Default model">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">API Key Override (Optional)</label>
+          <input type="password" id="ai-key" class="form-control" placeholder="Leave blank to use environment variable">
+        </div>
+        <div style="display: flex; gap: 10px; margin-top: 12px;">
+          <button class="btn btn-secondary btn-block" onclick="testAIConnection()">Test AI Connection</button>
+        </div>
+        <div id="ai-test-result" style="font-size: 13px; margin-top: 10px; color: var(--text-muted);"></div>
+      </div>
+    </div>
+
+    <!-- Review & Apply Section -->
+    <div id="review-section" style="display: none;">
+      <div class="grid-layout">
+        <!-- Candidate Metadata Card -->
+        <div class="card">
+          <div class="card-title">
+            <span>2. Candidate Identity & Contact</span>
+            <span class="badge badge-success">Parsed</span>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">Full Name</label>
+              <input type="text" id="cand-fullname" class="form-control">
+            </div>
+            <div class="form-group">
+              <label class="form-label">Email</label>
+              <input type="email" id="cand-email" class="form-control">
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">Phone</label>
+              <input type="text" id="cand-phone" class="form-control">
+            </div>
+            <div class="form-group">
+              <label class="form-label">City, Country</label>
+              <input type="text" id="cand-location" class="form-control">
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">LinkedIn URL</label>
+              <input type="url" id="cand-linkedin" class="form-control">
+            </div>
+            <div class="form-group">
+              <label class="form-label">GitHub URL</label>
+              <input type="url" id="cand-github" class="form-control">
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">US Citizen</label>
+              <select id="cand-us-citizen" class="form-control">
+                <option value="No">No</option>
+                <option value="Yes">Yes</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Requires Sponsorship</label>
+              <select id="cand-sponsorship" class="form-control">
+                <option value="No">No</option>
+                <option value="Yes">Yes</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Skill Years Card -->
+        <div class="card">
+          <div class="card-title">
+            <span>3. Extracted Skill Experience (Years)</span>
+            <span class="badge badge-info">profile.years</span>
+          </div>
+          <div class="skills-grid" id="skills-container">
+            <!-- Dynamically populated skills -->
+          </div>
+        </div>
+      </div>
+
+      <!-- Structured Markdown Card -->
+      <div class="card" style="margin-bottom: 24px;">
+        <div class="card-title">
+          <span>4. Structured Resume Markdown (resume.md)</span>
+        </div>
+        <textarea id="cand-markdown" class="markdown-box"></textarea>
+      </div>
+
+      <!-- Action Button Card -->
+      <div class="card" style="text-align: center; background: rgba(99, 102, 241, 0.08); border-color: rgba(99, 102, 241, 0.3);">
+        <h3 style="font-family: 'Outfit', sans-serif; font-size: 20px; margin-bottom: 8px;">Ready to Deploy Configuration</h3>
+        <p style="color: var(--text-muted); font-size: 14px; margin-bottom: 16px;">This will atomically update <code>resume.md</code>, merge skill years into <code>questions_answers.yaml</code>, and update contact entries in <code>.env</code>.</p>
+        <button class="btn btn-primary" style="padding: 12px 36px; font-size: 16px;" onclick="applyConfiguration()">Apply Configuration to Workspace</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    let currentExtractedData = null;
+    let selectedFile = null;
+
+    // Drag and drop handlers
+    const dropzone = document.getElementById('dropzone');
+    dropzone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropzone.classList.add('dragover');
+    });
+    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+    dropzone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+      if (e.dataTransfer.files.length) {
+        setFile(e.dataTransfer.files[0]);
+      }
+    });
+
+    function handleFileSelected(input) {
+      if (input.files.length) {
+        setFile(input.files[0]);
+      }
+    }
+
+    function setFile(file) {
+      selectedFile = file;
+      document.getElementById('selected-filename').textContent = file.name + ' (' + (file.size / 1024).toFixed(1) + ' KB)';
+      document.getElementById('btn-extract').disabled = false;
+      document.getElementById('file-status').textContent = 'File Loaded';
+      document.getElementById('file-status').className = 'badge badge-success';
+    }
+
+    function showToast(message) {
+      const toast = document.getElementById('toast');
+      toast.textContent = message;
+      toast.style.display = 'block';
+      setTimeout(() => { toast.style.display = 'none'; }, 4000);
+    }
+
+    async function testAIConnection() {
+      const resElem = document.getElementById('ai-test-result');
+      const badge = document.getElementById('llm-badge');
+      resElem.textContent = 'Testing connection...';
+      try {
+        const payload = {
+          provider: document.getElementById('ai-provider').value.trim(),
+          model: document.getElementById('ai-model').value.trim(),
+          api_key: document.getElementById('ai-key').value.trim()
+        };
+        const res = await fetch('/api/onboarding/test-llm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.available) {
+          badge.className = 'badge badge-success';
+          badge.textContent = data.provider.toUpperCase();
+          resElem.textContent = 'Connected successfully: Provider=' + data.provider + ', Model=' + (data.model || 'default');
+        } else {
+          badge.className = 'badge badge-info';
+          badge.textContent = 'Deterministic Only';
+          resElem.textContent = 'No external AI provider active. System will use deterministic regex extraction.';
+        }
+      } catch (err) {
+        resElem.textContent = 'Connection test error: ' + err.message;
+      }
+    }
+
+    async function uploadAndExtract() {
+      if (!selectedFile) return;
+      const btn = document.getElementById('btn-extract');
+      btn.disabled = true;
+      btn.textContent = 'Parsing...';
+
+      const formData = new FormData();
+      formData.append('file', selectedFile);
+
+      try {
+        const res = await fetch('/api/onboarding/upload-resume', {
+          method: 'POST',
+          body: formData
+        });
+        const data = await res.json();
+        if (!data.success) {
+          alert('Error extracting resume: ' + (data.error || 'Unknown error'));
+          return;
+        }
+
+        currentExtractedData = data.extracted;
+        populateReviewForm(currentExtractedData);
+        document.getElementById('review-section').style.display = 'block';
+        showToast('Resume extracted successfully.');
+      } catch (err) {
+        alert('Network error during upload: ' + err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Extract & Parse';
+      }
+    }
+
+    function populateReviewForm(d) {
+      document.getElementById('cand-fullname').value = d.full_name || '';
+      document.getElementById('cand-email').value = d.email || '';
+      document.getElementById('cand-phone').value = d.phone || '';
+      document.getElementById('cand-location').value = (d.location_city ? d.location_city + ', ' + (d.location_country || '') : '').replace(/,\s*$/, '');
+      document.getElementById('cand-linkedin').value = d.linkedin_url || '';
+      document.getElementById('cand-github').value = d.github_url || '';
+      document.getElementById('cand-markdown').value = d.markdown_resume || '';
+
+      if (d.work_auth) {
+        document.getElementById('cand-us-citizen').value = d.work_auth.us_citizen || 'No';
+        document.getElementById('cand-sponsorship').value = d.work_auth.require_sponsorship || 'No';
+      }
+
+      // Populate skills
+      const container = document.getElementById('skills-container');
+      container.innerHTML = '';
+      const years = d.years || {};
+      for (const [skill, yrs] of Object.entries(years)) {
+        const div = document.createElement('div');
+        div.className = 'skill-card';
+        div.innerHTML = `
+          <span class="skill-name" title="${skill}">${skill.replace(/_/g, ' ')}</span>
+          <input type="number" min="0" max="40" class="skill-input" data-skill="${skill}" value="${yrs}">
+        `;
+        container.appendChild(div);
+      }
+    }
+
+    async function applyConfiguration() {
+      if (!currentExtractedData) return;
+
+      // Update extracted data with edited form values
+      currentExtractedData.full_name = document.getElementById('cand-fullname').value.trim();
+      currentExtractedData.email = document.getElementById('cand-email').value.trim();
+      currentExtractedData.phone = document.getElementById('cand-phone').value.trim();
+      currentExtractedData.linkedin_url = document.getElementById('cand-linkedin').value.trim();
+      currentExtractedData.github_url = document.getElementById('cand-github').value.trim();
+      currentExtractedData.markdown_resume = document.getElementById('cand-markdown').value;
+
+      const locParts = document.getElementById('cand-location').value.split(',');
+      currentExtractedData.location_city = locParts[0] ? locParts[0].trim() : '';
+      currentExtractedData.location_country = locParts[1] ? locParts[1].trim() : '';
+
+      currentExtractedData.work_auth = {
+        us_citizen: document.getElementById('cand-us-citizen').value,
+        require_sponsorship: document.getElementById('cand-sponsorship').value,
+        legally_authorized: 'Yes'
+      };
+
+      // Read updated skills
+      const skillInputs = document.querySelectorAll('.skill-input');
+      const updatedYears = {};
+      skillInputs.forEach(input => {
+        const skill = input.getAttribute('data-skill');
+        updatedYears[skill] = String(input.value || '0');
+      });
+      currentExtractedData.years = updatedYears;
+
+      try {
+        const res = await fetch('/api/onboarding/apply-config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ extracted: currentExtractedData })
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast('Workspace successfully configured!');
+          setTimeout(() => {
+            window.location.href = '/';
+          }, 1500);
+        } else {
+          alert('Error saving configuration: ' + (data.error || 'Unknown error'));
+        }
+      } catch (err) {
+        alert('Failed to apply configuration: ' + err.message);
+      }
+    }
+
+    // Run connection test on load
+    window.addEventListener('DOMContentLoaded', testAIConnection);
+  </script>
+</body>
+</html>

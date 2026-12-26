@@ -434,6 +434,13 @@
       <div class="brand-title">EasyApply <span>Automator</span></div>
     </div>
     <div class="header-actions">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <label for="profile-select" style="font-size: 12px; color: var(--text-muted); font-weight: 500;">PROFILE:</label>
+        <select id="profile-select" class="form-control" style="padding: 4px 10px; font-size: 13px; background: rgba(0,0,0,0.4); width: auto; min-width: 150px;" onchange="onProfileChanged(this.value)">
+          <option value="default">Default Workspace</option>
+        </select>
+      </div>
+      <a href="/onboarding" class="btn btn-secondary" style="text-decoration: none; padding: 6px 14px; font-size: 13px;">Onboarding Wizard</a>
       <div class="status-pill">
         <div class="status-dot"></div>
         <span>System Live</span>
@@ -1003,7 +1010,40 @@
       }
     }
 
+    async function fetchProfiles() {
+      try {
+        const res = await fetch('/api/profiles');
+        const data = await res.json();
+        const sel = document.getElementById('profile-select');
+        if (data.profiles && sel) {
+          sel.innerHTML = data.profiles.map(p => `
+            <option value="${p.profile_id}" ${p.profile_id === data.active_profile ? 'selected' : ''}>
+              ${p.name || p.profile_id}
+            </option>
+          `).join('');
+        }
+      } catch (err) {
+        console.error('Failed to load profiles:', err);
+      }
+    }
+
+    async function onProfileChanged(profileId) {
+      try {
+        await fetch('/api/profiles/switch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ profile_id: profileId })
+        });
+        showToast('Switched to profile: ' + profileId);
+        fetchStatus();
+        fetchJobs();
+      } catch (err) {
+        console.error('Failed to switch profile:', err);
+      }
+    }
+
     // Initial load & periodic poll
+    fetchProfiles();
     fetchDates();
     fetchStatus();
     fetchJobs();

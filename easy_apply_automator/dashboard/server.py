@@ -11,7 +11,12 @@ from typing import Any
 import yaml
 from flask import Flask, jsonify, render_template, request
 
+from easy_apply_automator.config.locator_sync import LocatorRegistryService
+from easy_apply_automator.infra.profile_manager import ProfileManager
+from easy_apply_automator.infra.sqlite_repository import SQLiteRepository
 from easy_apply_automator.qa.auto_answer import AutoAnswer
+from easy_apply_automator.qa.llm_client import LLMClient
+from easy_apply_automator.services.onboarding_service import ResumeIngestionService
 
 
 def create_dashboard_app(
@@ -311,5 +316,211 @@ def create_dashboard_app(
             "question": question,
             "answer": answer,
         })
+
+    @app.route("/onboarding")
+    def onboarding():
+        return render_template("onboarding.html")
+
+    @app.route("/api/onboarding/test-llm", methods=["POST"])
+    def test_onboarding_llm():
+        qa_data = _get_qa_data()
+        payload = request.get_json(silent=True) or {}
+        provider = payload.get("provider") or qa_data.get("ai", {}).get("provider", "")
+        model = payload.get("model") or qa_data.get("ai", {}).get("model", "")
+        api_key = payload.get("api_key") or ""
+
+        # Configure temporary client for test
+        client_cfg = dict(qa_data)
+        if provider:
+            client_cfg.setdefault("ai", {})["provider"] = provider
+        if model:
+            client_cfg.setdefault("ai", {})["model"] = model
+        if api_key:
+            if provider == "gemini":
+                client_cfg.setdefault("ai", {})["gemini_api_key"] = api_key
+            elif provider == "groq":
+                client_cfg.setdefault("ai", {})["groq_api_key"] = api_key
+            elif provider == "openai":
+                client_cfg.setdefault("ai", {})["openai_api_key"] = api_key
+            elif provider == "anthropic":
+                client_cfg.setdefault("ai", {})["anthropic_api_key"] = api_key
+
+        client = LLMClient.from_env_or_config(client_cfg)
+        is_avail = client.is_available()
+        return jsonify({
+            "success": is_avail,
+            "provider": client.provider,
+            "model": client.model,
+            "available": is_avail,
+            "message": "AI provider connection configured." if is_avail else "AI credentials not set or incomplete.",
+        })
+
+    @app.route("/api/onboarding/upload-resume", methods=["POST"])
+    def upload_resume_and_extract():
+        qa_data = _get_qa_data()
+        llm = LLMClient.from_env_or_config(qa_data)
+        ingestion = ResumeIngestionService(llm_client=llm)
+
+        raw_text = ""
+        filename = ""
+
+        # Check for uploaded file
+        if "file" in request.files:
+            file_obj = request.files["file"]
+            filename = file_obj.filename or "resume.pdf"
+            content_bytes = file_obj.read()
+            raw_text = ingestion.extract_text_from_file(content_bytes=content_bytes, filename=filename)
+        elif request.is_json:
+            json_body = request.get_json(silent=True) or {}
+            if "text" in json_body:
+                raw_text = str(json_body["text"]).strip()
+            elif "file_path" in json_body:
+                raw_text = ingestion.extract_text_from_file(file_path=json_body["file_path"])
+        else:
+            raw_text = request.form.get("text", "").strip()
+
+        if not raw_text:
+            return jsonify({"error": "No resume file or text content provided."}), 400
+
+        extracted = ingestion.extract_profile_data(raw_text, llm_client=llm)
+        return jsonify({
+            "success": True,
+            "filename": filename,
+            "raw_text_length": len(raw_text),
+            "extracted": extracted,
+        })
+
+    @app.route("/api/onboarding/apply-config", methods=["POST"])
+    def apply_onboarding_config():
+        payload = request.get_json(force=True) or {}
+        extracted = payload.get("extracted")
+        if not extracted or not isinstance(extracted, dict):
+            return jsonify({"error": "Missing or invalid extracted data."}), 400
+
+        target_profile_id = str(payload.get("profile_id") or "default").strip()
+        effective_qa_path = qa_path
+        effective_resume_path = "resume.md"
+        effective_env_path = ".env"
+
+        if target_profile_id != "default":
+            pm = ProfileManager()
+            prof_paths = pm.create_profile(
+                target_profile_id, name=str(extracted.get("full_name") or "")
+            )
+            effective_qa_path = str(prof_paths.qa_path)
+            effective_resume_path = str(prof_paths.resume_path)
+            effective_env_path = str(prof_paths.env_path)
+
+        ingestion = ResumeIngestionService()
+        apply_qa = bool(payload.get("apply_qa", True))
+        apply_resume = bool(payload.get("apply_resume", True))
+        apply_env = bool(payload.get("apply_env", True))
+
+        if apply_qa:
+            ingestion.merge_qa_profile(extracted, qa_path=effective_qa_path)
+
+        if apply_resume and extracted.get("markdown_resume"):
+            ingestion.save_resume_markdown(
+                extracted["markdown_resume"], output_path=effective_resume_path
+            )
+
+        if apply_env:
+            ingestion.persist_env_metadata(extracted, env_path=effective_env_path)
+
+        return jsonify({
+            "success": True,
+            "profile_id": target_profile_id,
+            "message": f"Candidate configuration applied to profile '{target_profile_id}' successfully.",
+        })
+
+    @app.route("/api/profiles", methods=["GET"])
+    def list_profiles_route():
+        pm = ProfileManager()
+        profiles = pm.list_profiles()
+        sqlite_repo = SQLiteRepository()
+        for p in profiles:
+            analytics = sqlite_repo.get_profile_analytics(p["profile_id"])
+            p["total_processed"] = analytics["total_processed"]
+            p["total_submitted"] = analytics["total_submitted"]
+            p["success_rate_pct"] = analytics["success_rate_pct"]
+        return jsonify({"profiles": profiles, "active_profile": pm.get_active_profile_id()})
+
+    @app.route("/api/profiles", methods=["POST"])
+    def create_profile_route():
+        payload = request.get_json(force=True) or {}
+        profile_id = (payload.get("profile_id") or "").strip()
+        name = (payload.get("name") or "").strip()
+        seed_from = (payload.get("seed_from") or "default").strip()
+        if not profile_id:
+            return jsonify({"error": "Profile ID is required"}), 400
+
+        try:
+            pm = ProfileManager()
+            paths = pm.create_profile(profile_id=profile_id, name=name, seed_from=seed_from)
+            sqlite_repo = SQLiteRepository()
+            sqlite_repo.upsert_profile(profile_id, name=name)
+            return jsonify({
+                "success": True,
+                "profile_id": paths.profile_id,
+                "message": "Profile created successfully.",
+            })
+        except Exception as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    @app.route("/api/profiles/switch", methods=["POST"])
+    def switch_profile_route():
+        payload = request.get_json(force=True) or {}
+        profile_id = (payload.get("profile_id") or "default").strip()
+        pm = ProfileManager()
+        pm.set_active_profile_id(profile_id)
+        sqlite_repo = SQLiteRepository()
+        sqlite_repo.upsert_profile(profile_id, is_active=True)
+        return jsonify({"success": True, "active_profile": profile_id})
+
+    @app.route("/api/profiles/<profile_id>/analytics", methods=["GET"])
+    def get_profile_analytics_route(profile_id: str):
+        sqlite_repo = SQLiteRepository()
+        analytics = sqlite_repo.get_profile_analytics(profile_id if profile_id != "all" else None)
+        return jsonify({"success": True, "analytics": analytics})
+
+    @app.route("/api/locators", methods=["GET"])
+    def get_locators_route():
+        registry = LocatorRegistryService(local_path="locators.yaml")
+        return jsonify({"success": True, "data": registry.export_summary()})
+
+    @app.route("/api/locators/sync", methods=["POST"])
+    def sync_locators_route():
+        payload = request.get_json(force=True) or {}
+        remote_url = (payload.get("remote_url") or "").strip()
+        registry = LocatorRegistryService(local_path="locators.yaml", remote_url=remote_url)
+        ok = registry.sync_remote()
+        return jsonify({
+            "success": ok,
+            "status": registry.last_sync_status,
+            "message": "Remote locators synced successfully." if ok else "Remote locators sync failed.",
+        }), (200 if ok else 400)
+
+    @app.route("/api/locators/reload", methods=["POST"])
+    def reload_locators_route():
+        registry = LocatorRegistryService(local_path="locators.yaml")
+        locators = registry.load_local()
+        return jsonify({
+            "success": True,
+            "total_locators": len(locators),
+            "message": f"Reloaded {len(locators)} locators from disk.",
+        })
+
+    @app.route("/api/locators/update", methods=["POST"])
+    def update_locator_route():
+        payload = request.get_json(force=True) or {}
+        key = (payload.get("key") or "").strip()
+        strategy = (payload.get("strategy") or "").strip()
+        selector = (payload.get("selector") or "").strip()
+        if not key or not strategy or not selector:
+            return jsonify({"error": "Fields 'key', 'strategy', and 'selector' are required."}), 400
+
+        registry = LocatorRegistryService(local_path="locators.yaml")
+        ok = registry.update_locator(key, strategy, selector, source="manual")
+        return jsonify({"success": ok, "key": key, "strategy": strategy, "selector": selector})
 
     return app
