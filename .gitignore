@@ -13,9 +13,13 @@ env/
 # Secrets, PII & Personal Profile
 .env
 .auth/
+.profiles/
 resume.md
 resumes/
 *.pdf
+*.db
+*.db-wal
+*.db-shm
 
 
 

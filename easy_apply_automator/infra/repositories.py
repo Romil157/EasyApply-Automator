@@ -91,11 +91,26 @@ def load_recent_applied_ids(filename: str, days: int = 2) -> list[str] | None:
 
 
 class ResultsRepository:
-    """Manages reading and appending job application statistics to a local JSON file."""
+    """Manages reading and appending job application statistics to a local JSON file and SQLite database."""
 
-    def __init__(self, filename: str) -> None:
+    def __init__(
+        self,
+        filename: str,
+        profile_id: str = "default",
+        sqlite_repo: Any | None = None,
+    ) -> None:
         self.filename = str(Path(filename).expanduser())
+        self.profile_id = (profile_id or "default").strip()
         Path(self.filename).parent.mkdir(parents=True, exist_ok=True)
+        if sqlite_repo is not None:
+            self.sqlite_repo = sqlite_repo
+        else:
+            try:
+                from easy_apply_automator.infra.sqlite_repository import SQLiteRepository
+
+                self.sqlite_repo = SQLiteRepository()
+            except Exception:
+                self.sqlite_repo = None
 
     def append(self, record: dict[str, Any]) -> None:
         output_path = Path(self.filename)
@@ -143,6 +158,13 @@ class ResultsRepository:
                 writer.writeheader()
                 writer.writerows(existing)
             tmp_csv.replace(csv_path)
+
+        # Dual-write to SQLite database
+        if self.sqlite_repo is not None:
+            try:
+                self.sqlite_repo.record_application(record, profile_id=self.profile_id)
+            except Exception as exc:
+                log.debug(f"Failed to dual-write application to SQLite: {exc}")
 
         # Generate HTML report in both the dated directory and root results directory
         try:
