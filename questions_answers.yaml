@@ -137,6 +137,19 @@ rules:
 
   # ─── Identity / contact ──────────────────────────────────────────────────
 
+  - id: current_ctc
+    match_any:
+      - "(?i)current.*ctc"
+      - "(?i)recent.*ctc"
+      - "(?i)current.*(salary|compensation|in[- ]?hand)"
+    answer: "300000"
+
+  - id: expected_ctc
+    match_any:
+      - "(?i)expected.*ctc"
+      - "(?i)expected.*(salary|compensation|in[- ]?hand)"
+    answer: "600000"
+
   - id: salary
     match_any:
       - "(?i)\\bsalary\\b"
@@ -415,6 +428,12 @@ rules:
       - "(?i)available to start"
       - "(?i)date of joining"
     answer: "Immediately"
+
+  - id: notice_period_days
+    match_any:
+      - "(?i)notice.*in days"
+      - "(?i)notice.*days"
+    answer: "0"
 
   - id: notice_period
     match_any:
@@ -898,7 +917,9 @@ rules:
 
   - id: looking_for
     match_any:
-      - "(?i)looking for"
+      - "(?i)what are you looking for"
+      - "(?i)type of role.*looking for"
+      - "(?i)looking for in your next"
     answer: "I am seeking an internship in software development, data engineering/analysis, or AI/ML."
 
   - id: headline
@@ -971,12 +992,6 @@ rules:
     match_any:
       - '(?i)0\ of\ 20\ characters'
     answer: "N/A"
-
-  # Auto-learned by AI on 2026-10-01 13:11:41
-  - id: ai_invalid_input
-    match_any:
-      - '(?i)invalid\ input'
-    answer: "No"
 
   # Auto-learned by AI on 2026-10-01 13:13:24
   - id: ai_passout_year
@@ -1227,4 +1242,159 @@ rules:
       - '(?i)has\ any\ of\ the\ products\ that\ you\ have\ prototyped\ /\ designed\ as\ an\
   individual\ or\ a\ team\ actually\ went\ live\ and\ is\ available\ in\ the\ market\?\
   \*'
+    answer: "Yes"
+
+  # Auto-learned by AI on 2026-10-10 13:44:41
+  - id: ai_we_are_based_in_south_delhi_and_wor
+    match_any:
+      - '(?i)we\ are\ based\ in\ south\ delhi\ and\ work\ 6\-days\ from\ office\.\ kindly\
+  confirm\ your\ availability\ for\ the\ same\.\*'
+    answer: "No"
+
+  # Auto-learned by AI on 2026-10-19 15:50:34
+  - id: ai_this_role_requires_identifying_bugs
+    match_any:
+      - '(?i)this\ role\ requires\ identifying\ bugs,\ documenting\ them\ clearly,\ and\ re\-testing\
+  fixes\ after\ updates\.\ are\ you\ comfortable\ with\ this\ responsibility\?\ \*'
+    answer: "Yes"
+
+  # Auto-learned by AI on 2026-10-29 19:19:51
+  - id: ai_please_confirm_that_you_have_attach
+    match_any:
+      - '(?i)please\ confirm\ that\ you\ have\ attached\ your\ updated\ resume\.\*'
+    answer: "Yes"
+
+  # Auto-learned by AI on 2026-10-29 19:22:00
+  - id: ai_follow_us_for_more_insights_about_y
+    match_any:
+      - '(?i)follow\ us\ for\ more\ insights\ about\ your\ work\ project\ https://www\.linkedin\.com/company/kaushalsaathi/\*'
+    answer: "Yes"
+
+  # Auto-learned by AI on 2026-10-29 19:26:12
+  - id: ai_rate_yourself_in_software_testing_q
+    match_any:
+      - '(?i)rate\ yourself\ in\ software\ testing\ /\ quality\ assurance\ skill\ 1\ to\ 10\.'
+    answer: "7"
+
+  # Auto-learned by AI on 2026-10-29 19:33:17
+  - id: ai_how_many_years_experience_do_you_ha
+    match_any:
+      - '(?i)how\ many\ years\ experience\ do\ you\ have\ in\ fashion\ styling'
+    answer: "0"
+
+  # Auto-learned by AI on 2026-10-29 19:37:14
+  - id: ai_graduated_from_iit_in_cse
+    match_any:
+      - '(?i)graduated\ from\ iit\ in\ cse\?\*'
+    answer: "No"
+
+  # Auto-learned by AI on 2026-10-29 19:37:17
+  - id: ai_percentage_in_10th_class
+    match_any:
+      - '(?i)percentage\ in\ 10th\ class\?'
+    answer: "user provided"
+
+  # Auto-learned by AI on 2026-10-29 19:37:18
+  - id: ai_percentage_in_12th_class
+    match_any:
+      - '(?i)percentage\ in\ 12th\ class\?'
+    answer: "0"
+
+  # Auto-learned by AI on 2026-10-29 19:38:39
+  - id: ai_on_a_scale_of_1_5_how_independently
+    match_any:
+      - '(?i)on\ a\ scale\ of\ 1\-5,\ how\ independently\ can\ you\ write\ and\ debug\ code\
+  without\ ai\ assistance\?'
+    answer: "4"
+
+  # Auto-learned by AI on 2026-10-29 19:43:22
+  - id: ai_did_you_graduate_in
+    match_any:
+      - '(?i)did\ you\ graduate\ in\ /\?\ \*'
+    answer: "No"
+
+  # Auto-learned by AI on 2026-10-29 19:43:25
+  - id: ai_in_how_many_days_can_you_join_us
+    match_any:
+      - '(?i)in\ how\ many\ days\ can\ you\ join\ us\?'
+    answer: "0"
+
+  # Auto-learned by AI on 2026-10-29 19:43:26
+  - id: ai_how_would_you_rate_your_data_struct
+    match_any:
+      - "(?i)how\\ would\\ you\\ rate\\ your\\ data\\ structures\\ \\&\\ algorithms\\ skills\\\
+  \ on\\ a\\ scale\\ of\\ 1\u201310\\?"
+    answer: "6"
+
+  # Auto-learned by AI on 2026-10-29 19:43:27
+  - id: ai_how_many_years_of_hands_on_experien
+    match_any:
+      - '(?i)how\ many\ years\ of\ hands\-on\ experience\ do\ you\ have\ in\ microservices\
+  architecture\?'
+    answer: "0"
+
+  # Auto-learned by AI on 2026-10-29 19:46:49
+  - id: ai_follow_us_on_linkedin_for_more_insi
+    match_any:
+      - '(?i)follow\ us\ on\ linkedin\ for\ more\ insights\ about\ role\ :'
+    answer: "Yes"
+
+  # Auto-learned by AI on 2026-10-29 19:48:07
+  - id: ai_follow_us_on_linkedin_mandatory
+    match_any:
+      - '(?i)follow\ us\ on\ linkedin\ \(mandatory\)\*'
+    answer: "Yes"
+
+  # Auto-learned by AI on 2026-10-29 19:53:07
+  - id: ai_how_many_linkedin_connections_do_yo
+    match_any:
+      - '(?i)how\ many\ linkedin\ connections\ do\ you\ have\?'
+    answer: "0"
+
+  # Auto-learned by AI on 2026-10-29 20:11:13
+  - id: ai_how_many_can_you_dedicate_for_this_
+    match_any:
+      - '(?i)how\ many\ can\ you\ dedicate\ for\ this\ internship\?'
+    answer: "20"
+
+  # Auto-learned by AI on 2026-10-29 20:14:32
+  - id: ai_please_confirm_your_availability_fo
+    match_any:
+      - '(?i)please\ confirm\ your\ availability\ for\ the\ 6\-month\ internship\ with\ a\
+  ppo\ based\ on\ performance\.\*'
+    answer: "Yes"
+
+  # Auto-learned by AI on 2026-10-29 20:14:33
+  - id: ai_please_confirm_if_you_are_comfortab
+    match_any:
+      - '(?i)please\ confirm\ if\ you\ are\ comfortable\ with\ a\ 15000\ per\ month\ stipend\
+  for\ this\ internship\.\*'
+    answer: "Yes"
+
+  # Auto-learned by AI on 2026-12-26 12:12:46
+  - id: ai_how_many_years_of_information_techn
+    match_any:
+      - '(?i)how\ many\ years\ of\ information\ technology\ experience\ do\ you\ currently\
+  have\?'
+    answer: "1"
+
+
+  # Auto-learned by AI on 2026-12-26 12:23:34
+  - id: ai_how_much_is_your_notice_in_days
+    match_any:
+      - '(?i)how\ much\ is\ your\ notice\ in\ days\?'
+    answer: "0"
+
+  # Auto-learned by AI on 2026-12-26 12:24:43
+  - id: ai_we_have_a_budget_of_9lpa_to_10_50lp
+    match_any:
+      - '(?i)we\ have\ a\ budget\ of\ 9lpa\ to\ 10\.50lpa\ \(varies\ as\ per\ experience\)\.\
+  are\ ready\ for\ the\ same\?\*'
+    answer: "Yes"
+
+  # Auto-learned by AI on 2026-12-26 12:32:37
+  - id: ai_we_are_looking_for_immediate_to_30_
+    match_any:
+      - '(?i)We\ are\ looking\ for\ immediate\ to\ 30\ days;\ can\ you\ join\ within\ this\
+  duration\?\*'
     answer: "Yes"

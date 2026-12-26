@@ -1,27 +1,31 @@
 # EasyApply Automator
 
-Engineering documentation for EasyApply Automator: a Python-based automation framework for LinkedIn Easy Apply applications with deterministic form resolution, multi-tier QA resolution, centralized submission verification, and structured observability.
+Engineering documentation for EasyApply Automator: a Python-based automation framework for LinkedIn Easy Apply applications with deterministic form resolution, multi-tier QA resolution, centralized submission verification, remote selector hot-swapping, self-healing DOM diagnostics, multi-candidate profile isolation, and pluggable ATS adapters.
 
 ---
 
 ## 1. Project Purpose & Scope
 
-EasyApply Automator is designed to automate the discovery and submission flow for job postings offering LinkedIn Easy Apply. The system prioritizes deterministic rule matching, idempotent DOM interactions, strict validation gates, and humanized session pacing to provide predictable, inspectable automation.
+EasyApply Automator is designed to automate the discovery and submission flow for job postings offering LinkedIn Easy Apply. The system prioritizes deterministic rule matching, idempotent DOM interactions, strict validation gates, humanized session pacing, and real-time self-healing to provide predictable, inspectable automation.
 
 ### Current Implementation Status
 
 | Capability | Status | Description |
 | :--- | :--- | :--- |
 | Job Search & Pre-Filtering | [Implemented] [Tested] | Scrapes job cards across search pagination, skips blacklisted titles and low-relevance postings before full page load. |
-| External ATS Detection | [Implemented] [Tested] | Detects redirects to third-party ATS platforms (Workday, Greenhouse, Lever, etc.) and aborts gracefully. |
+| Pluggable External ATS Engine | [Implemented] [Tested] | Extensible adapters for Greenhouse and Lever external redirects with contact autofill, resume upload, screening QA, and invariant checks. |
+| Remote Locators Hot-Swapping | [Implemented] [Tested] | Syncs element selectors from remote manifest URLs with schema validation, atomic caching, and offline fallback. |
+| Self-Healing DOM Engine | [Implemented] [Tested] | Automatically diagnoses failed action buttons (`submit`, `next`, `review`, `follow`), evaluates heuristic & LLM candidates, and hot-fixes locators at runtime. |
 | SDUI & Modal Flow Engine | [Implemented] [Tested] | State machine supporting both standard modals and Server-Driven UI (SDUI) `/apply/?openSDUIApplyFlow=true` routes. |
 | Multi-Tier QA Pipeline | [Implemented] [Tested] | 5-stage cascade: deterministic YAML regex rules, dynamic skill years, recruitment heuristics, LLM fallback, and default values. |
 | Follow Company State Controller | [Implemented] [Tested] | Idempotent state-setting controller ensuring `follow_company == False` before submission across both SDUI custom components and legacy checkboxes. |
 | Centralized Submission Gate | [Implemented] [Tested] | Pre-submission validator verifying 5 critical invariants before triggering submission. |
 | Human Simulation Pacing | [Implemented] [Tested] | Randomized pauses, typing variance jitter, and cubic Bezier mouse trajectories. |
 | Adaptive Circuit Breaker | [Implemented] [Tested] | Escalating cooldowns (60s to 300s) triggered after 3 consecutive submission failures. |
+| Zero-Friction Resume Onboarding | [Implemented] [Tested] | Ingests PDF/DOCX/TXT/MD resumes, auto-extracts profile data, updates `resume.md`, merges `questions_answers.yaml`, and configures `.env` via UI wizard (`/onboarding`). |
+| Multi-Session Profile Switching | [Implemented] [Tested] | Full candidate profile isolation under `.profiles/<profile_id>/` with independent configs, rules, resumes, and cookies. |
+| SQLite WAL Relational Dual-Writing | [Implemented] [Tested] | Transactional SQLite storage (`results/automator.db` in WAL mode) dual-written alongside flat JSON/CSV records. |
 | Observability & Snapshots | [Implemented] [Tested] | Append-only structured JSONL telemetry (`logs/events.jsonl`) and HTML/DOM debug snapshots upon stalls or failures. |
-| Local Web Control Center | [Implemented] [Tested] | Flask dashboard (`dashboard.py`) for metrics exploration, QA simulation, and YAML rule editing. |
 | Headless Execution with Session Cookies | [Implemented] [Tested] | Cookie serialization (`.auth/linkedin_cookies.json`) allowing persistent sessions without repeated manual authentication. |
 | Automated Captcha Solving | [Planned] | Not supported. Manual user intervention is required for CAPTCHA challenges or security checkpoints. |
 
@@ -45,7 +49,11 @@ The codebase follows Clean Architecture principles, decoupling domain abstractio
 |  | Web Dashboard        |  |  +----------------------+  | Human Simulation:       |  |
 |  | Flask Control Center |  |  | QuestionService      |  | Bezier Curves, Jitter,  |  |
 |  +----------------------+  |  | DiagnosticsService   |  | Adaptive Circuit Breaker|  |
-|                            |  +----------------------+  +-------------------------+  |
+|                            |  | SelfHealingEngine    |  +-------------------------+  |
+|                            |  | ATS Adapters         |  +-------------------------+  |
+|                            |  +----------------------+  | SQLite WAL Repository   |  |
+|                            |                            | Candidate Profile Mgr   |  |
+|                            |                            +-------------------------+  |
 +-------------+--------------+-------------+--------------+---------------+---------------+
               |                            |                              |
     +-------------------+        +--------------------+        +---------------------+
@@ -59,19 +67,22 @@ The codebase follows Clean Architecture principles, decoupling domain abstractio
 1. **Application Layer (`easy_apply_automator/app/`)**:
    * `LinkedInEasyApplyOrchestrator`: Coordinates session lifecycle, search loops, rate limiting, and debug traces.
    * `SearchLoopMixin`: Handles pagination, search filter query generation, and job card iteration.
-   * `runner.py`: CLI entry point parsing command-line parameters and orchestrating shutdown signals.
+   * `runner.py`: CLI entry point parsing command-line parameters (`--profile`) and orchestrating shutdown signals.
 2. **Domain Layer (`easy_apply_automator/domain/`)**:
    * `models.py`: Strongly typed dataclasses (`AppConfig`, `RuntimeConfig`, `SessionMetrics`, `JobMetadata`).
 3. **Services Layer (`easy_apply_automator/services/`)**:
    * `ApplyFlowService`: Composes form interaction and submission workflows via `FormFillerMixin` and `SubmitFlowMixin`.
+   * `SelfHealingEngine`: Real-time heuristic and LLM repair for failed action selectors.
    * `QuestionService`: Form field extraction, question cleansing, numeric coercion, and typeahead handling.
-   * `DiagnosticsService`: DOM stall diagnostics, metadata parsing, and selector verification.
-   * `ThroughputService` & `SessionService`: Real-time application pacing, quota enforcement, and session telemetry.
-4. **QA Layer (`easy_apply_automator/qa/`)**:
-   * `AutoAnswer`: Evaluates candidate profile rules and dispatches to LLM when needed.
-   * `LLMClient`: Dependency-free REST client supporting Groq, Google Gemini, OpenAI, Anthropic Claude, and local Ollama endpoints.
-   * `RelevanceScorer`: Fast heuristic keyword scoring matching candidate skills against job titles and descriptions.
+   * `DiagnosticsService`: DOM stall diagnostics, metadata parsing, selector verification, and self-healing.
+   * `ResumeIngestionService`: Pure-Python resume ingestion (PDF/DOCX/TXT/MD), candidate data extraction, and safe YAML merging.
+   * `ats/`: Pluggable adapters (`GreenhouseAdapter`, `LeverAdapter`, `ATSRegistry`) for external redirects.
+4. **Configuration Layer (`easy_apply_automator/config/`)**:
+   * `LocatorRegistryService`: Manifest loading, remote URL synchronization, schema validation, and runtime hot-swapping.
+   * `loader.py`: Hierarchical config parsing across environment variables, YAML defaults, and CLI overrides.
 5. **Infrastructure Layer (`easy_apply_automator/infra/`)**:
+   * `ProfileManager`: Isolated workspace management under `.profiles/<profile_id>/`.
+   * `SQLiteRepository`: High-concurrency relational data store in WAL mode (`results/automator.db`).
    * Browser automation via Selenium and `undetected-chromedriver`.
    * Human simulation: randomized micro-pauses, typing cadence jitter, and Bezier mouse movement.
    * `AdaptiveCircuitBreaker`: Failure burst detection and progressive cooldown timers.
@@ -96,17 +107,17 @@ EasyApply-Automator/
 ├── requirements.txt               # Pinned runtime dependencies
 ├── easy_apply_automator/
 │   ├── app/                       # Runner, Orchestrator, Search Loop engine
-│   ├── config/                    # YAML loaders and configuration schemas
-│   ├── dashboard/                 # Flask backend and dashboard UI
+│   ├── config/                    # YAML loaders, schema, and locator_sync.py
+│   ├── dashboard/                 # Flask backend, onboarding wizard, and dashboard UI
 │   ├── domain/                    # Domain dataclasses and models
-│   ├── infra/                     # Browser factory, repositories, human simulation
+│   ├── infra/                     # Browser factory, profile_manager, sqlite_repository
 │   ├── observability/             # Structured JSONL logging and run summaries
 │   ├── qa/                        # AutoAnswer engine, RelevanceScorer, LLM client
-│   └── services/                  # Form filling, submission flow, question parsing
+│   └── services/                  # Form filling, submit flow, self_healing, onboarding, ats/
 ├── debug/                         # HTML and JSON trace snapshots for inspected jobs
 ├── logs/                          # Daily application run logs and events.jsonl
 ├── results/                       # Dated JSON results of processed, applied, and skipped jobs
-└── tests/                         # Automated unit and integration test suite (347 tests)
+└── tests/                         # Automated unit and integration test suite (437 tests)
 ```
 
 ---
@@ -122,8 +133,9 @@ flowchart TD
     Relevance -- No --> Skip2[Skip Card: Low Relevance]
     Relevance -- Yes --> OpenJob[Navigate to Job Posting]
     
-    OpenJob --> ATSCheck{External ATS Redirect?\ne.g. Workday, Lever}
-    ATSCheck -- Yes --> Skip3[Abort Flow: External ATS]
+    OpenJob --> ATSCheck{External ATS Redirect?\ne.g. Greenhouse, Lever}
+    ATSCheck -- Yes & ATS Enabled --> ATSAdapter[Execute Pluggable ATS Adapter]
+    ATSCheck -- Yes & ATS Disabled --> Skip3[Abort Flow: External ATS]
     ATSCheck -- No --> ClickApply[Click Easy Apply Button]
     
     ClickApply --> ModalCheck{Modal or SDUI Detected?}
@@ -134,11 +146,13 @@ flowchart TD
     
     StepLoop --> StepDetect[Detect Step State: next / review / submit / done]
     StepDetect --> FormFill[Fill Form Fields, Selects, Radios, Comboboxes]
-    FormFill --> NextAction{Action Resolved?}
-    NextAction -- "next / review" --> ClickNext[Click Next / Review Button]
+    FormFill --> ActionCheck{Action Resolved?}
+    ActionCheck -- No --> HealAction[Self-Healing Engine: Repair Selector]
+    HealAction -- Healed --> ClickNext
+    ActionCheck -- "next / review" --> ClickNext[Click Next / Review Button]
     ClickNext --> StepLoop
     
-    NextAction -- "submit" --> Gate[Centralized Submission Gate]
+    ActionCheck -- "submit" --> Gate[Centralized Submission Gate]
     Gate --> InvFollow{follow_company == False?}
     InvFollow -- No / Error --> BlockSubmit[Block Submission & Record Violation]
     InvFollow -- Yes --> InvFields{Required Fields Complete?}
@@ -148,7 +162,7 @@ flowchart TD
     InvErrors -- Yes --> ClickSubmit[Click Submit Application Button]
     
     ClickSubmit --> VerifyConfirm{Submission Confirmed?}
-    VerifyConfirm -- Yes --> RecordResult[Atomically Append to results.json]
+    VerifyConfirm -- Yes --> RecordResult[Atomically Append to results.json & SQLite]
     VerifyConfirm -- No --> StallCheck[Log Submit Stall & Dump Diagnostics]
 ```
 
@@ -221,12 +235,6 @@ When Easy Apply forms present screening questions, `AutoAnswer` resolves them th
    └── Emits configured default (`unknown_text` or `unknown_years`)
 ```
 
-### Self-Learning Guardrails
-To prevent corrupted rules:
-* Character counter text (e.g. `29 of 100 characters` or `0/500 characters`) is stripped and never queried to LLMs or saved as rules.
-* File names (`.pdf`, `.docx`) are rejected from question parsing.
-* AI auto-learned rules are prevented from overwriting deterministic rule IDs.
-
 ---
 
 ## 7. Configuration Model
@@ -235,11 +243,8 @@ Configuration is partitioned into 3 distinct layers:
 
 ### 1. Environment Secrets (`.env` - Gitignored)
 ```env
-# LinkedIn Credentials
 LINKEDIN_USERNAME=your_email@example.com
 LINKEDIN_PASSWORD=your_password
-
-# Personal Profile Data
 LINKEDIN_FULL_NAME=Your Full Name
 LINKEDIN_FIRST_NAME=YourFirstName
 LINKEDIN_LAST_NAME=YourLastName
@@ -280,47 +285,81 @@ experience_level:
 max_applications: 40
 follow_company: false
 
-session_duration_hours_min: 2
-session_duration_hours_max: 4
-short_break_min_seconds: 15
-short_break_max_seconds: 45
-short_break_every_min_minutes: 30
-short_break_every_max_minutes: 60
-shuffle_search_combos: true
+# External ATS Engine
+enable_external_ats: false
+allowed_ats_providers:
+  - "greenhouse"
+  - "lever"
 
-blacklist_titles:
-  - "founder's office"
-  - "sales executive"
-  - "digital marketing"
-  - "business development"
-```
-
-### 3. Decoupled Selectors Registry (`locators.yaml`)
-```yaml
-next: ["css", "button[aria-label='Continue to next step']"]
-review: ["css", "button[aria-label='Review your application']"]
-submit: ["css", "button[aria-label='Submit application']"]
-error: ["class", "artdeco-inline-feedback__message"]
-follow: ["css", "label[for='follow-company-checkbox'], div[role='checkbox'][aria-label*='Follow ' i], div[role='checkbox'][aria-label*='follow' i]"]
-follow_checkbox: ["css", "input#follow-company-checkbox, div[role='checkbox'][aria-label*='Follow ' i], div[role='checkbox'][aria-label*='follow' i]"]
-upload_resume: ["xpath", "//*[contains(@id, 'jobs-document-upload-file-input-upload-resume')]"]
-upload_cv: ["xpath", "//*[contains(@id, 'jobs-document-upload-file-input-upload-cover-letter')]"]
+# Remote Locators & Self-Healing DOM Engine
+remote_locators_url: ""
+auto_update_locators: false
+self_healing_enabled: true
 ```
 
 ---
 
-## 8. Observability & Event Schema
+## 8. Pluggable External ATS Engine (Greenhouse & Lever)
+
+When LinkedIn job cards redirect off-platform to external Applicant Tracking Systems, EasyApply Automator can either safely abort or hand off automation to pluggable ATS adapters.
+
+### Supported Platforms
+* **Greenhouse** (`boards.greenhouse.io`, `job-boards.greenhouse.io`): Autocompletes contact information, uploads resume files, answers custom screening questions via `AutoAnswer`, and verifies pre-submission field completeness and zero validation errors.
+* **Lever** (`jobs.lever.co`): Detects overview vs application pages, auto-navigates to `/apply`, populates candidate inputs and social URLs (`urls[LinkedIn]`, `urls[GitHub]`), attaches resume documents, answers screening question textareas, and validates form invariants.
+
+### Safety and Invariant Verification
+Each adapter implements `validate_invariants(driver)` before executing submission:
+1. `required_fields_complete`: Verifies all displayed `input[required]`, `select[required]`, and `textarea[required]` elements contain valid values.
+2. `no_validation_errors`: Checks for inline error selectors (`.field-error`, `.application-error`, `[aria-invalid='true']`).
+3. `dry_run_safety`: When `dry_run: true`, the adapter fills the form and validates all invariants, but skips clicking the final submission button.
+
+---
+
+## 9. Remote Locators Hot-Swapping & Self-Healing DOM Engine
+
+To protect automation from breaking when LinkedIn updates CSS classes or DOM hierarchies, EasyApply Automator provides real-time selector resilience.
+
+### Remote Manifest Hot-Swapping (`LocatorRegistryService`)
+* **Remote Manifest URL**: Configure `remote_locators_url` in `config.yaml` or set `LOCATOR_MANIFEST_URL`.
+* **Schema Validation**: Guarantees that downloaded manifests conform strictly to `[strategy, selector]` schema before updating in-memory mappings.
+* **Atomic Cache & Fallback**: Downloads are cached under `.cache/locators.remote.yaml`. If remote endpoints are unreachable or malformed, the system falls back gracefully to local selectors without interruption.
+* **Hot-Swapping**: Locators can be updated at runtime without stopping running jobs.
+
+### Self-Healing DOM Engine (`SelfHealingEngine`)
+* **Deterministic Heuristic Recovery**: Ranked fallbacks for critical action buttons (`submit`, `next`, `review`, `follow`, `easy_apply_button`) based on semantic ARIA roles and labels.
+* **LLM-Assisted Selector Synthesis**: When heuristics are exhausted, `LLMClient.query` inspects compact candidate DOM structures and synthesizes a precision selector.
+* **Negative Action Guardrails**: Strictly rejects cancel, close, back, or dismiss buttons (`aria-label='Dismiss'`, `artdeco-modal__dismiss`).
+* **Telemetry**: Successfully repaired selectors emit `selector_self_healed` events and update the active locator registry in real time.
+
+---
+
+## 10. Multi-Session Candidate Profile Manager & SQLite WAL Storage
+
+For agencies and power users managing multiple job seeker accounts:
+
+### Candidate Profiles (`.profiles/<profile_id>/`)
+* Complete workspace isolation: each candidate profile has independent `config.yaml`, `questions_answers.yaml`, `resume.md`, `.env`, and session cookies (`.auth/linkedin_cookies.json`).
+* Switch profiles on the CLI via `--profile <profile_id>` or through the Web Control Center header selector.
+
+### Transactional SQLite Storage (`results/automator.db`)
+* Configured in WAL (Write-Ahead Logging) mode with 5000ms busy timeout for concurrent multi-threaded execution.
+* Tables: `profiles`, `applications` (with unique `(profile_id, job_id)` constraint), `qa_audit_log`, and `session_metrics`.
+* Dual-writing: every application record is written simultaneously to SQLite tables and dated JSON/CSV files.
+
+---
+
+## 11. Observability & Event Schema
 
 All operational events are logged to standard output and appended to `logs/events.jsonl` in structured JSON format:
 
 ```json
 {
   "timestamp": "2026-10-08T14:02:46.120",
-  "event": "question_answered",
-  "job_id": "4475730641",
-  "kind": "required_radio_recovery",
-  "question": "Have you completed the following level of education: Bachelor's Degree?*",
-  "answer": "Yes"
+  "event": "selector_self_healed",
+  "element_type": "submit",
+  "original_selector": ["css", "button[aria-label='Submit application']"],
+  "healed_strategy": "css",
+  "healed_selector": "button[aria-label*='Submit application' i]"
 }
 ```
 
@@ -332,12 +371,15 @@ All operational events are logged to standard output and appended to `logs/event
 | `easy_apply_step_enter` | `loop`, `progress` | Records entry into an Easy Apply modal form step. |
 | `submission_invariants_verified` | `None` | Emitted when all 5 submission gate invariants pass. |
 | `submission_invariant_failed` | `violations`, `diagnostics` | Emitted when the submission gate blocks submission. |
+| `selector_self_healed` | `element_type`, `original_selector`, `healed_selector` | Emitted when an action selector is dynamically repaired. |
+| `external_ats_detected` | `provider`, `url` | Emitted when a candidate job redirects to an external ATS board. |
+| `external_ats_result` | `provider`, `success`, `reason`, `submitted`, `dry_run` | Telemetry record of external ATS automation attempt. |
 | `circuit_breaker_cooldown` | `duration_seconds` | Emitted when 3 consecutive failures trigger a cooldown break. |
-| `results_write_ok` | `record`, `results_json` | Confirms atomic persistence of application record to disk. |
+| `results_write_ok` | `record`, `results_json` | Confirms atomic persistence of application record to disk and SQLite. |
 
 ---
 
-## 9. Local Setup & Execution
+## 12. Local Setup & Execution
 
 ### Prerequisites
 * Python 3.12 or newer.
@@ -361,16 +403,30 @@ pip install -e ".[dev]"
 # 4. Initialize configuration templates
 cp .env.example .env
 cp questions_answers.example.yaml questions_answers.yaml
+```
 
-# 5. Provide candidate resume
-# Save your resume content in Markdown inside resume.md
+### Candidate Onboarding Wizard (Zero-Friction Setup)
+
+Rather than manually editing `.env`, `resume.md`, and `questions_answers.yaml`, launch the Web Control Center to use the automated onboarding wizard:
+
+```bash
+# 1. Start the Control Center
+python dashboard.py --port 5000
+
+# 2. Open http://localhost:5000/onboarding in your browser
+# 3. Drag and drop your resume (PDF, DOCX, TXT, or Markdown)
+# 4. Review the extracted contact details, skill-years, and structured markdown
+# 5. Click "Apply Configuration to Workspace" to automatically configure resume.md, questions_answers.yaml, and .env
 ```
 
 ### Running the System
 
 ```bash
-# Start Easy Apply automation
+# Start Easy Apply automation for default workspace
 python easy_apply_bot.py
+
+# Start Easy Apply automation for an isolated candidate profile
+python easy_apply_bot.py --profile client_acme
 
 # Launch the Web Control Center dashboard on port 5000
 python dashboard.py --port 5000
@@ -381,9 +437,9 @@ pytest
 
 ---
 
-## 10. Testing Strategy
+## 13. Testing Strategy
 
-The test suite contains **347 automated tests** spanning unit logic, DOM parsing, state machine flows, and regression gates:
+The test suite contains **437 automated tests** spanning unit logic, DOM parsing, state machine flows, onboarding ingestion, profile switching, SQLite concurrency, external ATS adapters, remote locator sync, self-healing, and regression gates:
 
 ```bash
 # Run full pytest suite
@@ -413,31 +469,35 @@ mypy easy_apply_automator
 
 ---
 
-## 11. Security & PII Protection
+## 14. Security & PII Protection
 
 * **Source Control Hygiene**: Credentials (`LINKEDIN_USERNAME`, `LINKEDIN_PASSWORD`), phone numbers, email addresses, and `resume.md` are ignored by git.
 * **Telemetry Sanitization**: Passwords and session cookies are never logged to `events.jsonl` or written to debug snapshots.
-* **Cookie Storage**: Saved session cookies are stored in `.auth/linkedin_cookies.json`, which is explicitly gitignored.
+* **Cookie Storage**: Saved session cookies are stored in `.auth/linkedin_cookies.json` and `.profiles/*/.auth/linkedin_cookies.json`, which are explicitly gitignored.
 * **No Bypass Capabilities**: This tool does not contain mechanisms to bypass CAPTCHAs, circumvent rate limits, or defeat platform access controls.
 
 ---
 
-## 12. Known Limitations & Operational Considerations
+## 15. Known Limitations & Operational Considerations
 
 1. **LinkedIn Rate Limits**: LinkedIn enforces rolling limits on daily Easy Apply submissions (typically 50–100 applications per 24-hour window). Exceeding this limit triggers a daily limit modal that the bot detects and exits from gracefully.
-2. **Platform A/B Tests**: LinkedIn frequently alters DOM component hierarchies. When selectors shift, update `locators.yaml` to realign page object queries.
+2. **Platform A/B Tests**: LinkedIn frequently alters DOM component hierarchies. With the Phase 4 self-healing engine and remote manifest hot-swapping, selectors adapt automatically in real time.
 3. **Session Checkpoints**: If LinkedIn presents SMS 2FA or a security puzzle, launch the bot with `headless: false` to complete the verification manually once; cookies will be cached for subsequent runs.
 
 ---
 
-## 13. Engineering Roadmap
+## 16. Engineering Roadmap
 
 * `[Implemented]` Server-Driven UI (SDUI) progress bar and step transition support.
 * `[Implemented]` Idempotent follow company checkbox state controller.
 * `[Implemented]` Centralized pre-submission invariant gate.
 * `[Implemented]` Adaptive circuit breaker with progressive cooldowns.
 * `[Implemented]` Universal lightweight LLM client with self-learning YAML cache.
-* `[Planned]` Headless multi-session profile switching.
+* `[Implemented]` Zero-friction resume onboarding wizard (`/onboarding`).
+* `[Implemented]` Headless multi-session candidate profile switching (`.profiles/<id>/`).
+* `[Implemented]` High-concurrency SQLite persistence with WAL mode (`results/automator.db`).
+* `[Implemented]` Pluggable external ATS engine (Greenhouse and Lever adapters).
+* `[Implemented]` Remote locators.yaml hot-swapping & self-healing DOM diagnostics.
 * `[Planned]` Prometheus metrics exporter endpoint.
 * `[Planned]` Webhook notifications for completed sessions (Discord/Slack).
 

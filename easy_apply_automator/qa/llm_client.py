@@ -229,6 +229,43 @@ class LLMClient:
             self._llm_cache[cache_key] = ans
         return ans
 
+    def query(
+        self, prompt: str, system_prompt: str = "", timeout_seconds: float = 15.0
+    ) -> str | None:
+        """Executes an arbitrary prompt query against the active LLM provider."""
+        if not self.is_available() or not prompt:
+            return None
+
+        self.metrics["llm_requests"] += 1
+        start_time = time.time()
+        ans = None
+        try:
+            if self.provider in ("openai", "groq"):
+                ans = self._call_openai(prompt, timeout_seconds, system_prompt=system_prompt)
+            elif self.provider == "gemini":
+                full_prompt = f"{system_prompt}\n\n{prompt}".strip() if system_prompt else prompt
+                ans = self._call_gemini(full_prompt, timeout_seconds)
+            elif self.provider == "anthropic":
+                ans = self._call_anthropic(prompt, timeout_seconds, system_prompt=system_prompt)
+            elif self.provider == "ollama":
+                full_prompt = f"{system_prompt}\n\n{prompt}".strip() if system_prompt else prompt
+                ans = self._call_ollama(full_prompt, timeout_seconds)
+        except (TimeoutError, urllib.error.URLError) as exc:
+            if "timed out" in str(exc).lower():
+                self.metrics["llm_timeout_count"] += 1
+            if self.log:
+                self.log.debug(f"LLM API query timed out or failed ({self.provider}): {exc}")
+            return None
+        except Exception as exc:
+            if self.log:
+                self.log.debug(f"LLM API query failed ({self.provider}): {exc}")
+            return None
+        finally:
+            elapsed_ms = int((time.time() - start_time) * 1000)
+            self.metrics["llm_latency_ms"] += elapsed_ms
+
+        return ans
+
     def _call_gemini(self, prompt: str, timeout_seconds: float) -> str | None:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.gemini_api_key}"
         payload = {
@@ -257,14 +294,21 @@ class LLMClient:
                     return self._clean_response(parts[0].get("text", ""))
         return None
 
-    def _call_openai(self, prompt: str, timeout_seconds: float) -> str | None:
+    def _call_openai(
+        self, prompt: str, timeout_seconds: float, system_prompt: str = ""
+    ) -> str | None:
         url = f"{self.openai_base_url}/chat/completions"
+        sys_msg = (
+            system_prompt
+            if system_prompt
+            else "You are a professional job application assistant. Output only the direct answer to the form question."
+        )
         payload = {
             "model": self.model,
             "messages": [
                 {
                     "role": "system",
-                    "content": "You are a professional job application assistant. Output only the direct answer to the form question.",
+                    "content": sys_msg,
                 },
                 {"role": "user", "content": prompt},
             ],
@@ -286,14 +330,18 @@ class LLMClient:
                 return self._clean_response(msg)
         return None
 
-    def _call_anthropic(self, prompt: str, timeout_seconds: float) -> str | None:
+    def _call_anthropic(
+        self, prompt: str, timeout_seconds: float, system_prompt: str = ""
+    ) -> str | None:
         url = "https://api.anthropic.com/v1/messages"
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "max_tokens": 1000,
             "temperature": 0.1,
             "messages": [{"role": "user", "content": prompt}],
         }
+        if system_prompt:
+            payload["system"] = system_prompt
         data = json.dumps(payload).encode("utf-8")
         headers = {
             "Content-Type": "application/json",

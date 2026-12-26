@@ -43,7 +43,7 @@ echo [1/3] Virtual environment ready.
 set "VENV_PYTHON=venv\Scripts\python.exe"
 
 echo [2/3] Checking dependencies
-"%VENV_PYTHON%" -c "import easy_apply_automator, flask, selenium, yaml, bs4" >nul 2>&1
+"%VENV_PYTHON%" -c "import easy_apply_automator, flask, selenium, yaml, bs4, lxml, pypdf, dotenv, packaging, undetected_chromedriver" >nul 2>&1
 if errorlevel 1 (
     echo       Dependencies missing or uninitialized. Installing project...
     "%VENV_PYTHON%" -m pip install -q --upgrade pip
@@ -184,11 +184,16 @@ echo Select Target Role Type:
 echo   [1] Internship Roles Only
 echo   [2] Full-Time and Entry-Level Roles
 echo   [3] Both (Internship and Full-Time) [Default]
+echo   [4] Use config.yaml settings
 echo.
 set "LEVEL=3"
-set /p "LEVEL=Enter choice 1, 2, or 3 (default 3): "
+set /p "LEVEL=Enter choice 1, 2, 3, or 4 (default 3): "
 if defined LEVEL set "LEVEL=!LEVEL: =!"
-if not "!LEVEL!"=="1" if not "!LEVEL!"=="2" set "LEVEL=3"
+if "!LEVEL!"=="4" (
+    set "LEVEL="
+) else if not "!LEVEL!"=="1" if not "!LEVEL!"=="2" (
+    set "LEVEL=3"
+)
 goto RUN_ACTION
 
 :SHOW_HELP
@@ -218,7 +223,13 @@ exit /b 0
 echo [3/3] Reinstalling and updating dependencies...
 "%VENV_PYTHON%" -m pip install -q --upgrade pip
 "%VENV_PYTHON%" -m pip install -e ".[dev]"
+if errorlevel 1 (
+    echo [ERROR] Failed to update dependencies.
+    set "EXIT_CODE=1"
+    goto FINISH
+)
 echo Dependencies successfully updated.
+set "EXIT_CODE=0"
 goto FINISH
 
 :RUN_ACTION
@@ -239,6 +250,11 @@ if /i "!ACTION!"=="dashboard" (
     if errorlevel 1 (
         echo       Installing test dependencies...
         "%VENV_PYTHON%" -m pip install -q -e ".[dev]"
+        if errorlevel 1 (
+            echo [ERROR] Failed to install test dependencies.
+            set "EXIT_CODE=1"
+            goto FINISH
+        )
     )
     if not "!EXTRA_ARGS!"=="" (
         "%VENV_PYTHON%" -m pytest !EXTRA_ARGS!
@@ -262,9 +278,10 @@ if /i "!ACTION!"=="dashboard" (
         )
     )
 )
+set "EXIT_CODE=%ERRORLEVEL%"
 
 :FINISH
-set "EXIT_CODE=%ERRORLEVEL%"
+if not defined EXIT_CODE set "EXIT_CODE=0"
 echo.
 echo ============================================
 echo    Process finished.

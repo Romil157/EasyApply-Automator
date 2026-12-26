@@ -122,6 +122,10 @@ dry_run: false
 headless: false
 user_data_dir: ""
 proxy: ""
+enable_external_ats: false
+allowed_ats_providers:
+  - "greenhouse"
+  - "lever"
 
 # High-Throughput & Performance Mode
 performance_mode:
@@ -342,3 +346,12 @@ filters:
     - "mental health"
     - "diagnostic"
     - "diagnostics"
+
+# Remote Locators & Self-Healing DOM Engine
+remote_locators_url: ""
+auto_update_locators: false
+self_healing_enabled: true
+
+# LinkedIn Follow Company Settings
+follow_company: false
+follow_company_required: false

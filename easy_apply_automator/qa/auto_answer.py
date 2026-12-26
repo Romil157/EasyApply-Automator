@@ -363,6 +363,23 @@ class AutoAnswer:
                 return
             if re.search(r"\.(pdf|docx?|txt|rtf)\b", q_clean, re.I):
                 return
+            q_low = q_clean.lower()
+            if any(
+                marker in q_low
+                for marker in (
+                    "invalid input",
+                    "please enter a valid",
+                    "this field is required",
+                    "field is required",
+                )
+            ):
+                return
+            if len(q_clean.split()) == 1 and q_low in {
+                "year", "years", "date", "month", "months", "day", "days",
+                "name", "city", "state", "country", "title", "company",
+                "salary", "ctc", "experience",
+            }:
+                return
             if not answer or not answer.strip():
                 return
 
@@ -372,7 +389,11 @@ class AutoAnswer:
             if safe_id in existing_ids or base_id in existing_ids:
                 return
 
-            escaped_pattern = f"(?i){re.escape(q_clean)}"
+            escaped_pattern = (
+                rf"(?i)^{re.escape(q_clean)}$"
+                if len(q_clean) <= 12
+                else f"(?i){re.escape(q_clean)}"
+            )
             new_rule = {
                 "id": safe_id,
                 "match_any": [escaped_pattern],
