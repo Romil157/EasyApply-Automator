@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 import time
 
-from selenium.common.exceptions import NoSuchElementException
 from selenium.webdriver.common.by import By
 
 from easy_apply_automator.config.timing import QUESTION_LOAD_PAUSE_SECONDS
