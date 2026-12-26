@@ -243,10 +243,15 @@ class FormFillerMixin:
             all_vals = set()
             for r in radios:
                 v = (r.get_attribute("value") or "").strip().lower()
-                if v:
+                if v and v != "on":
                     all_vals.add(v)
+                opt_txt = ""
+                if hasattr(self.bot, "questions") and hasattr(self.bot.questions, "get_radio_option_text"):
+                    opt_txt = self.bot.questions.get_radio_option_text(group, r).lower()
+                if opt_txt:
+                    all_vals.add(opt_txt)
                 rid = r.get_attribute("id") or ""
-                if rid:
+                if rid and not opt_txt:
                     try:
                         lbl = group.find_element(By.CSS_SELECTOR, f"label[for='{rid}']")
                         ltxt = (lbl.text or "").strip().lower()
@@ -261,7 +266,9 @@ class FormFillerMixin:
                     rid = r.get_attribute("id") or ""
                     val = (r.get_attribute("value") or "").strip().lower()
                     lbl_txt = ""
-                    if rid:
+                    if hasattr(self.bot, "questions") and hasattr(self.bot.questions, "get_radio_option_text"):
+                        lbl_txt = self.bot.questions.get_radio_option_text(group, r).lower()
+                    if not lbl_txt and rid:
                         try:
                             lbl = group.find_element(By.CSS_SELECTOR, f"label[for='{rid}']")
                             lbl_txt = (lbl.text or "").strip().lower()
@@ -412,14 +419,17 @@ class FormFillerMixin:
                             question = (labels[0].text or "").strip()
                     if not question:
                         question = (input_el.get_attribute("aria-label") or "").strip()
+                    question = self.bot._clean_question_text(question)
+                    if not question:
+                        continue
 
                     direct = self.bot._derive_direct_answer(question, input_id)
                     answer = direct if direct is not None else self.bot.ans_question(question.lower())
-                    coerced = self.bot._coerce_numeric_answer(question, answer) if "numeric" in input_id.lower() or "year" in question.lower() or "experience" in question.lower() else answer
+                    normalized = self.bot._normalize_text_answer(question, answer, input_id)
                     if hasattr(self.bot, "questions") and hasattr(self.bot.questions, "clamp_to_field_limit"):
-                        final_val = self.bot.questions.clamp_to_field_limit(input_el, coerced, question)
+                        final_val = self.bot.questions.clamp_to_field_limit(input_el, normalized, question)
                     else:
-                        final_val = coerced
+                        final_val = normalized
                     input_el.clear()
                     input_el.send_keys(final_val or "0")
                     recovered += 1

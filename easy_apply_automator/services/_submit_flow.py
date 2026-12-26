@@ -7,6 +7,7 @@ import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
+from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.common.by import By
 
 from easy_apply_automator.config.timing import (
@@ -257,14 +258,14 @@ class SubmitFlowMixin:
         "next": [
             (By.CSS_SELECTOR, "button[data-live-test-easy-apply-next-button]"),
             (By.CSS_SELECTOR, "button[data-easy-apply-next-button]"),
-            (By.CSS_SELECTOR, "button[aria-label*='Continue to next step']:not(.artdeco-pagination__button--next)"),
-            (By.CSS_SELECTOR, "button[aria-label*='Next step']:not(.artdeco-pagination__button--next)"),
-            (By.CSS_SELECTOR, "button[aria-label*='Continue']:not(.artdeco-pagination__button--next)"),
-            (By.CSS_SELECTOR, "button[aria-label*='Next']:not(.artdeco-pagination__button--next)"),
-            (By.XPATH, "//button[not(contains(@class, 'artdeco-pagination')) and (contains(@aria-label, 'Continue to next step') or contains(@aria-label, 'Next'))]"),
-            (By.XPATH, "//button[not(contains(@class, 'artdeco-pagination')) and .//span[contains(normalize-space(), 'Continue to next step') or normalize-space()='Next' or contains(normalize-space(), 'Next')]]"),
+            (By.CSS_SELECTOR, "button[aria-label*='Continue to next step']:not(.artdeco-pagination__button--next):not([data-testid*='pagination'])"),
+            (By.CSS_SELECTOR, "button[aria-label*='Next step']:not(.artdeco-pagination__button--next):not([data-testid*='pagination'])"),
+            (By.CSS_SELECTOR, "button[aria-label*='Continue']:not(.artdeco-pagination__button--next):not([data-testid*='pagination'])"),
+            (By.CSS_SELECTOR, "button[aria-label*='Next']:not(.artdeco-pagination__button--next):not([data-testid*='pagination'])"),
+            (By.XPATH, "//button[not(contains(@class, 'artdeco-pagination')) and not(contains(@data-testid, 'pagination')) and (contains(@aria-label, 'Continue to next step') or contains(@aria-label, 'Next'))]"),
+            (By.XPATH, "//button[not(contains(@class, 'artdeco-pagination')) and not(contains(@data-testid, 'pagination')) and .//span[contains(normalize-space(), 'Continue to next step') or normalize-space()='Next' or contains(normalize-space(), 'Next')]]"),
             (By.CSS_SELECTOR, "button[data-control-name='continue_unify']"),
-            (By.XPATH, "//button[not(contains(@class, 'artdeco-pagination')) and (contains(normalize-space(.), 'Next') or contains(normalize-space(.), 'Continue'))]"),
+            (By.XPATH, "//button[not(contains(@class, 'artdeco-pagination')) and not(contains(@data-testid, 'pagination')) and (contains(normalize-space(.), 'Next') or contains(normalize-space(.), 'Continue'))]"),
             (By.CSS_SELECTOR, "a[href*='/apply/'][href*='openSDUIApplyFlow']"),
             (By.XPATH, "//a[contains(normalize-space(.), 'Continue applying') or contains(normalize-space(.), 'Continue')]"),
             (By.XPATH, "//button[contains(normalize-space(.), 'Continue applying')]"),
@@ -281,15 +282,43 @@ class SubmitFlowMixin:
                 res.append(item)
         return res
 
-    def _find_action_button(self, action_name: str, container: Any = None):
-        selectors = self._get_action_selectors(action_name)
+    @staticmethod
+    def _is_pagination_element(el: Any) -> bool:
         try:
-            btn = self.bot._find_clickable(selectors, root=container)
-            if btn is not None:
-                return btn
+            test_id = el.get_attribute("data-testid")
+            if isinstance(test_id, str) and "pagination" in test_id.lower():
+                return True
+            cls = el.get_attribute("class")
+            if isinstance(cls, str) and "artdeco-pagination" in cls.lower():
+                return True
         except Exception:
             pass
-        return self.bot._find_clickable(selectors)
+        return False
+
+    def _find_action_button(self, action_name: str, container: Any = None, allow_self_healing: bool = False):
+        selectors = self._get_action_selectors(action_name)
+        if container is not None:
+            try:
+                btn = self.bot._find_clickable(selectors, root=container)
+                if btn is not None and not self._is_pagination_element(btn):
+                    return btn
+            except Exception:
+                pass
+        else:
+            btn = self.bot._find_clickable(selectors)
+            if btn is not None and not self._is_pagination_element(btn):
+                return btn
+
+        # Self-healing fallback if button not found by standard selectors and explicitly requested
+        if allow_self_healing and getattr(getattr(self.bot, "config", None), "self_healing_enabled", True) and hasattr(self.bot, "diagnostics"):
+            try:
+                healed = self.bot.diagnostics.attempt_self_heal(self.bot.browser, action_name, root=container)
+                if healed and isinstance(healed, list) and len(healed) > 0 and not self._is_pagination_element(healed[0]):
+                    return healed[0]
+            except Exception as exc:
+                log.debug(f"Self-healing error for action '{action_name}': {exc}")
+
+        return None
 
     def has_apply_controls(self) -> bool:
         if len(self.bot.browser.window_handles) > 1:
@@ -402,34 +431,68 @@ class SubmitFlowMixin:
 
         return False, "retry_failed"
 
-    def is_submit_confirmation_state(self) -> bool:
-        phrases = (
-            "your application was sent", "your application was submitted",
-            "application sent", "application submitted", "application has been sent",
-            "application was received", "application received", "thanks for applying",
-            "thank you for applying", "your application went to", "you applied on",
-        )
-        try:
-            if any(p in (self.bot.browser.page_source or "").lower() for p in phrases):
-                return True
-        except Exception:
-            pass
+    _CONFIRMATION_PHRASES: tuple[str, ...] = (
+        "your application was sent", "your application was submitted",
+        "application sent", "application submitted", "application has been sent",
+        "application was received", "application received", "thanks for applying",
+        "thank you for applying", "your application went to", "you applied on",
+    )
 
+    def _detect_confirmation_source(self) -> str | None:
         modal = self.find_easy_apply_modal()
         if modal is not None:
             try:
-                for attr in ("innerHTML", "outerHTML"):
-                    if any(p in str(modal.get_attribute(attr) or "").lower() for p in phrases):
-                        return True
-                if any(p in (getattr(modal, "text", "") or "").lower() for p in phrases):
-                    return True
+                modal_text_raw = getattr(modal, "text", "")
+                modal_text = modal_text_raw.strip().lower() if isinstance(modal_text_raw, str) else ""
+                if modal_text:
+                    for p in self._CONFIRMATION_PHRASES:
+                        if p in modal_text:
+                            return f"modal_text:{p}"
+                else:
+                    inner_raw = modal.get_attribute("innerHTML")
+                    if isinstance(inner_raw, str) and inner_raw:
+                        cleaned = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", inner_raw, flags=re.IGNORECASE | re.DOTALL)
+                        cleaned = re.sub(r"<[^>]+>", " ", cleaned).lower()
+                        for p in self._CONFIRMATION_PHRASES:
+                            if p in cleaned:
+                                return f"modal_html_text:{p}"
                 buttons = modal.find_elements(By.TAG_NAME, "button")
-                if any((getattr(b, "text", "") or "").strip().lower() in ("done", "dismiss", "close") for b in buttons):
+                if any(isinstance(getattr(b, "text", ""), str) and b.text.strip().lower() == "done" for b in buttons):
                     if not modal.find_elements(By.CSS_SELECTOR, "input:not([type='hidden']), select, textarea"):
-                        return True
+                        return "modal_done_button"
             except Exception as exc:
                 log.debug(f"Error checking modal confirmation state: {exc}")
-        return False
+            return None
+
+        try:
+            for region in self.bot.browser.find_elements(
+                By.CSS_SELECTOR, "[data-sdui-screen*='JobDetails'], main"
+            ):
+                r_text = getattr(region, "text", "")
+                if isinstance(r_text, str):
+                    r_low = r_text.lower()
+                    if "application status" in r_low and "application submitted" in r_low:
+                        return "page_status_heading"
+                    for p in self._CONFIRMATION_PHRASES:
+                        if p in r_low:
+                            return f"page_main_text:{p}"
+        except Exception:
+            pass
+
+        try:
+            page_src = self.bot.browser.page_source
+            if isinstance(page_src, str) and page_src:
+                cleaned = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", page_src, flags=re.IGNORECASE | re.DOTALL)
+                cleaned = re.sub(r"<[^>]+>", " ", cleaned).lower()
+                for p in self._CONFIRMATION_PHRASES:
+                    if p in cleaned:
+                        return f"page_source:{p}"
+        except Exception:
+            pass
+        return None
+
+    def is_submit_confirmation_state(self) -> bool:
+        return self._detect_confirmation_source() is not None
 
     def detect_easy_apply_state(self) -> tuple[str, dict]:
         modal = self.find_easy_apply_modal()
@@ -444,6 +507,7 @@ class SubmitFlowMixin:
                 "has_review": False,
                 "has_next": False,
                 "is_confirmation": False,
+                "confirmation_source": None,
             }
             return "outside_modal", details
 
@@ -464,12 +528,14 @@ class SubmitFlowMixin:
             if s_text and any(k in s_text for k in ("next", "continue", "review")):
                 has_submit = False
 
+        confirmation_source = self._detect_confirmation_source()
         details = {
             "has_modal": modal is not None,
             "has_submit": has_submit,
             "has_review": review_btn is not None,
             "has_next": next_btn is not None,
-            "is_confirmation": self.is_submit_confirmation_state(),
+            "is_confirmation": confirmation_source is not None,
+            "confirmation_source": confirmation_source,
         }
 
         btn_map = {
@@ -478,12 +544,18 @@ class SubmitFlowMixin:
             "next": next_btn,
         }
 
-        if details["is_confirmation"]:
+        progress = self.get_easy_apply_progress()
+        progress_val = progress if isinstance(progress, int) else None
+        has_active_cta = has_submit or details["has_review"] or details["has_next"]
+
+        if details["is_confirmation"] and not has_active_cta and (modal is None or progress_val is None or progress_val >= 80):
             details["action_button"] = None
             return "done", details
 
-        progress = self.get_easy_apply_progress()
-        if progress is not None and progress < 80:
+        if details["is_confirmation"]:
+            details["is_confirmation"] = False
+
+        if progress_val is not None and progress_val < 80:
             if details["has_next"]:
                 details["action_button"] = btn_map["next"]
                 return "next", details
@@ -503,6 +575,7 @@ class SubmitFlowMixin:
 
         if modal is None and not is_search_page and self.is_already_applied_job_page():
             details["is_confirmation"] = True
+            details["confirmation_source"] = "already_applied_page"
             details["action_button"] = None
             return "done", details
 
@@ -545,7 +618,9 @@ class SubmitFlowMixin:
                 ".artdeco-inline-feedback__message, .jobs-easy-apply-form-error, [role='alert'], [id^='error-message-'], [aria-describedby*='error']",
             ):
                 if n.is_displayed() and (n.text or "").strip():
-                    errors.append(n.text.strip())
+                    txt = n.text.strip()
+                    if txt.lower() not in ("yes", "no", "yes no", "yes\nno", "true", "false"):
+                        errors.append(txt)
         except Exception:
             pass
 
@@ -565,6 +640,8 @@ class SubmitFlowMixin:
             flow_state = self._initialize_apply_flow()
             if flow_state is None:
                 return False
+            if isinstance(flow_state, tuple) and len(flow_state) == 3 and flow_state[0] == "ats_handled":
+                return bool(flow_state[1])
             loop, last_progress, last_transition_at = flow_state
             submitted = self._run_apply_step_loop(loop, last_progress, last_transition_at)
         except Exception as exc:
@@ -573,7 +650,7 @@ class SubmitFlowMixin:
             self.bot._dump_failure_snapshot("easy_apply_flow_error")
         return submitted
 
-    def _initialize_apply_flow(self) -> tuple[int, int | None, float] | None:
+    def _initialize_apply_flow(self) -> tuple[Any, ...] | None:
         loop = 0
         last_progress = self.get_easy_apply_progress()
         last_transition_at = time.time()
@@ -584,6 +661,34 @@ class SubmitFlowMixin:
         self.bot._dump_debug_html("easy_apply_flow_ready", extra={"ready": flow_ready, "mode": mode})
 
         if not flow_ready:
+            if mode == "external_redirect":
+                if getattr(self.bot.config, "enable_external_ats", False):
+                    from easy_apply_automator.services.ats.registry import ATSRegistry
+
+                    ats_registry = ATSRegistry()
+                    current_url = getattr(self.bot.browser, "current_url", "") or ""
+                    ats_adapter = ats_registry.get_adapter(
+                        current_url,
+                        allowed_providers=getattr(self.bot.config, "allowed_ats_providers", None),
+                    )
+                    if ats_adapter:
+                        self.bot.log_event("external_ats_detected", provider=ats_adapter.name, url=current_url)
+                        ats_res = ats_adapter.fill_application(
+                            driver=self.bot.browser,
+                            job_metadata=getattr(self.bot, "current_job_metadata", None),
+                            qa_engine=getattr(self.bot, "qa_engine", None),
+                            config=self.bot.config,
+                        )
+                        self.bot.log_event(
+                            "external_ats_result",
+                            provider=ats_res.provider,
+                            success=ats_res.success,
+                            reason=ats_res.reason,
+                            submitted=ats_res.submitted,
+                            dry_run=ats_res.dry_run,
+                        )
+                        return ("ats_handled", ats_res.success, ats_res.reason)
+                return None
             if mode == "daily_limit":
                 self.bot.request_stop("daily_easy_apply_limit_reached", job_id=self.bot.current_job_id or "")
                 self.bot._dump_failure_snapshot("daily_limit_reached")
@@ -623,141 +728,193 @@ class SubmitFlowMixin:
             loop += 1
             time.sleep(STATE_MACHINE_PAUSE_SECONDS)
 
-            progress = self.get_easy_apply_progress()
-            self.bot.log_event("easy_apply_step_enter", progress=progress, loop=loop)
-            self.bot._dump_debug_html(f"step_enter_loop_{loop}", extra={"progress": progress})
+            try:
+                progress = self.get_easy_apply_progress()
+                self.bot.log_event("easy_apply_step_enter", progress=progress, loop=loop)
+                self.bot._dump_debug_html(f"step_enter_loop_{loop}", extra={"progress": progress})
 
-            state, state_details = self.detect_easy_apply_state()
-            if state != last_state:
-                self.bot.log_event("easy_apply_state_change", from_state=last_state, to_state=state, loop=loop, progress=progress)
-                last_transition_at = time.time()
-                last_state = state
-                validation_recovery_attempts = 0
-            self.bot.log_event("easy_apply_state", state=state, loop=loop, progress=progress, **state_details)
-            if state == "done":
-                submitted = True
-                self.bot.log_event("easy_apply_flow_done", status="submitted", mode="state_machine_done")
-                self.bot._dump_debug_html("state_machine_done", extra={"state": state, "details": state_details})
-                break
-
-            if unchanged_progress_loops > 0:
-                recovered_count = self.recover_validation_blockers()
-                if recovered_count:
-                    self.bot.log_event("validation_recovery", recovered_fields=recovered_count, progress=progress, loop=loop)
-                    self.bot._dump_debug_html(f"validation_recovery_loop_{loop}", extra={"progress": progress, "recovered_fields": recovered_count})
-            else:
-                self.fill_step_form_fields()
-
-            self._try_upload_documents()
-            action, selectors = self._resolve_step_action(state)
-
-            if action is None:
-                no_action_loops += 1
-                modal = self.find_easy_apply_modal()
-                fallback_clicked = False
-                if modal is not None:
-                    try:
-                        for btn in modal.find_elements(By.CSS_SELECTOR, "button, a[role='button'], a[href*='/apply/']"):
-                            try:
-                                if not (btn.is_displayed() and btn.is_enabled()):
-                                    continue
-                                txt = (btn.text or "").strip().lower()
-                                aria = (btn.get_attribute("aria-label") or "").strip().lower()
-                                combined = f"{txt} {aria}"
-                                if any(k in combined for k in ("continue", "next", "review", "submit", "apply")):
-                                    if self.bot._safe_click(btn):
-                                        log.info(f"Clicked fallback action button in modal: '{txt or aria}'")
-                                        fallback_clicked = True
-                                        time.sleep(MICRO_PAUSE_SECONDS)
-                                        break
-                            except Exception:
-                                continue
-                    except Exception as exc:
-                        log.debug(f"Fallback button search in modal failed: {exc}")
-
-                if fallback_clicked:
+                state, state_details = self.detect_easy_apply_state()
+                if state != last_state:
+                    self.bot.log_event("easy_apply_state_change", from_state=last_state, to_state=state, loop=loop, progress=progress)
                     last_transition_at = time.time()
+                    last_state = state
+                    validation_recovery_attempts = 0
+                log_details = {k: v for k, v in state_details.items() if k != "action_button"}
+                self.bot.log_event("easy_apply_state", state=state, loop=loop, progress=progress, **log_details)
+                if state == "done":
+                    if (
+                        not submit_clicked
+                        and loop == 1
+                        and state_details.get("has_modal")
+                        and isinstance(progress, int)
+                        and progress < 80
+                    ):
+                        self.bot.log_event(
+                            "easy_apply_false_confirmation_ignored",
+                            progress=progress,
+                            loop=loop,
+                            confirmation_source=state_details.get("confirmation_source"),
+                        )
+                    else:
+                        submitted = True
+                        self.bot.log_event(
+                            "easy_apply_flow_done",
+                            status="submitted",
+                            mode="state_machine_done",
+                            confirmation_source=state_details.get("confirmation_source"),
+                        )
+                        self.bot._dump_debug_html("state_machine_done", extra={"state": state, "details": state_details})
+                        break
+
+                if unchanged_progress_loops > 0:
+                    recovered_count = self.recover_validation_blockers()
+                    if recovered_count:
+                        self.bot.log_event("validation_recovery", recovered_fields=recovered_count, progress=progress, loop=loop)
+                        self.bot._dump_debug_html(f"validation_recovery_loop_{loop}", extra={"progress": progress, "recovered_fields": recovered_count})
+                else:
+                    self.fill_step_form_fields()
+
+                self._try_upload_documents()
+                action, selectors = self._resolve_step_action(state)
+
+                if action is None:
+                    if getattr(getattr(self.bot, "config", None), "self_healing_enabled", True) and hasattr(self.bot, "diagnostics"):
+                        modal = self.find_easy_apply_modal()
+                        for cand_action in ("submit", "review", "next"):
+                            healed_btn = self._find_action_button(cand_action, container=modal, allow_self_healing=True)
+                            if healed_btn is not None:
+                                action = cand_action
+                                selectors = self._get_action_selectors(cand_action)
+                                break
+
+                if action is None:
+                    no_action_loops += 1
+                    modal = self.find_easy_apply_modal()
+                    fallback_clicked = False
+                    if modal is not None:
+                        try:
+                            for btn in modal.find_elements(By.CSS_SELECTOR, "button, a[role='button'], a[href*='/apply/']"):
+                                try:
+                                    if not (btn.is_displayed() and btn.is_enabled()):
+                                        continue
+                                    txt = (btn.text or "").strip().lower()
+                                    aria = (btn.get_attribute("aria-label") or "").strip().lower()
+                                    combined = f"{txt} {aria}"
+                                    if any(k in combined for k in ("continue", "next", "review", "submit", "apply")):
+                                        if self.bot._safe_click(btn):
+                                            log.info(f"Clicked fallback action button in modal: '{txt or aria}'")
+                                            fallback_clicked = True
+                                            time.sleep(MICRO_PAUSE_SECONDS)
+                                            break
+                                except Exception:
+                                    continue
+                        except Exception as exc:
+                            log.debug(f"Fallback button search in modal failed: {exc}")
+
+                    if fallback_clicked:
+                        last_transition_at = time.time()
+                        continue
+
+                    diagnostics = self.collect_apply_stall_diagnostics(state=state, progress=progress, loop=loop)
+                    self.bot.log_event("easy_apply_flow_stalled", progress=progress, loop=loop, reason="no_action_resolved", diagnostics=diagnostics)
+                    if no_action_loops >= 3 or stall_seconds > max(6.0, self.bot.max_apply_seconds / 2):
+                        self.bot._dump_failure_snapshot("no_action_resolved")
+                        setattr(self.bot, "_current_job_failure_snapshot_taken", True)
+                        break
                     continue
 
-                diagnostics = self.collect_apply_stall_diagnostics(state=state, progress=progress, loop=loop)
-                self.bot.log_event("easy_apply_flow_stalled", progress=progress, loop=loop, reason="no_action_resolved", diagnostics=diagnostics)
-                if no_action_loops >= 3 or stall_seconds > max(6.0, self.bot.max_apply_seconds / 2):
-                    self.bot._dump_failure_snapshot("no_action_resolved")
-                    break
-                continue
+                no_action_loops = 0
 
-            no_action_loops = 0
-
-            if action == "submit":
-                require_follow = getattr(getattr(self.bot, "config", None), "follow_company_required", True)
-                gate_ok, violations, diagnostics = self.validate_final_submission_invariants(
-                    require_follow_checkbox=require_follow
-                )
-                if not gate_ok:
-                    log.error(f"Centralized submission gate BLOCKED submission: {violations}")
-                    self.bot.log_event(
-                        "submission_invariant_failed",
-                        violations=violations,
-                        diagnostics=diagnostics,
-                        progress=progress,
-                        loop=loop,
+                if action == "submit":
+                    require_follow = getattr(getattr(self.bot, "config", None), "follow_company_required", False)
+                    gate_ok, violations, diagnostics = self.validate_final_submission_invariants(
+                        require_follow_checkbox=require_follow
                     )
-                    self.bot._dump_failure_snapshot("submission_invariant_violation")
-                    break
+                    if not gate_ok:
+                        if (
+                            violations == ["application_page_unexpected_state: submit button not found"]
+                            and self.find_easy_apply_modal() is None
+                            and self.is_submit_confirmation_state()
+                        ):
+                            submitted = True
+                            self.bot.log_event(
+                                "easy_apply_flow_done",
+                                status="submitted",
+                                mode="post_redirect_confirmation",
+                                confirmation_source=self._detect_confirmation_source(),
+                            )
+                            break
+                        log.error(f"Centralized submission gate BLOCKED submission: {violations}")
+                        self.bot.log_event(
+                            "submission_invariant_failed",
+                            violations=violations,
+                            diagnostics=diagnostics,
+                            progress=progress,
+                            loop=loop,
+                        )
+                        self.bot._dump_failure_snapshot("submission_invariant_violation")
+                        setattr(self.bot, "_current_job_failure_snapshot_taken", True)
+                        break
 
-            modal = self.find_easy_apply_modal()
-            button = state_details.get("action_button")
-            try:
-                if button is not None and not (button.is_displayed() and button.is_enabled()):
+                modal = self.find_easy_apply_modal()
+                button = state_details.get("action_button")
+                try:
+                    if button is not None and not (button.is_displayed() and button.is_enabled()):
+                        button = None
+                except Exception:
                     button = None
-            except Exception:
-                button = None
 
-            if button is None:
-                button = self._find_action_button(action, container=modal)
-            if button is None:
-                button = self.bot._find_clickable(selectors)
-            if button is None or not self.bot._safe_click(button):
-                if self.is_submit_confirmation_state() or self.is_already_applied_job_page():
-                    submitted = True
-                    self.bot.log_event("easy_apply_flow_done", status="submitted", mode="confirmation_detected_on_missing_button")
+                if button is None:
+                    button = self._find_action_button(action, container=modal)
+                if button is None:
+                    button = self.bot._find_clickable(selectors)
+                if button is None or not self.bot._safe_click(button):
+                    if self.is_submit_confirmation_state() or self.is_already_applied_job_page():
+                        submitted = True
+                        self.bot.log_event("easy_apply_flow_done", status="submitted", mode="confirmation_detected_on_missing_button")
+                        break
+                    diagnostics = self.collect_apply_stall_diagnostics(state=state, progress=progress, loop=loop)
+                    reason = f"{action}_button_not_found" if button is None else f"{action}_click_failed"
+                    self.bot.log_event("easy_apply_flow_stalled", progress=progress, loop=loop, reason=reason, diagnostics=diagnostics)
+                    self.bot._dump_failure_snapshot(reason)
+                    setattr(self.bot, "_current_job_failure_snapshot_taken", True)
                     break
-                diagnostics = self.collect_apply_stall_diagnostics(state=state, progress=progress, loop=loop)
-                reason = f"{action}_button_not_found" if button is None else f"{action}_click_failed"
-                self.bot.log_event("easy_apply_flow_stalled", progress=progress, loop=loop, reason=reason, diagnostics=diagnostics)
-                self.bot._dump_failure_snapshot(reason)
-                break
 
-            self.bot.log_event("easy_apply_click", step=action, progress_before=progress, loop=loop)
-            self.bot._dump_debug_html(f"clicked_{action}_loop_{loop}", extra={"progress_before": progress})
-            next_progress = self.wait_for_progress_change(progress, timeout_seconds=8.0)
-            self.bot.log_event("easy_apply_step_exit", step=action, progress_before=progress, progress_after=next_progress, loop=loop)
-            self.bot._dump_debug_html(f"step_exit_{action}_loop_{loop}", extra={"progress_before": progress, "progress_after": next_progress})
+                self.bot.log_event("easy_apply_click", step=action, progress_before=progress, loop=loop)
+                self.bot._dump_debug_html(f"clicked_{action}_loop_{loop}", extra={"progress_before": progress})
+                next_progress = self.wait_for_progress_change(progress, timeout_seconds=8.0)
+                self.bot.log_event("easy_apply_step_exit", step=action, progress_before=progress, progress_after=next_progress, loop=loop)
+                self.bot._dump_debug_html(f"step_exit_{action}_loop_{loop}", extra={"progress_before": progress, "progress_after": next_progress})
 
-            if next_progress is not None and next_progress != progress:
-                last_progress, last_transition_at, unchanged_progress_loops = next_progress, time.time(), 0
-            elif action in ("next", "review"):
-                unchanged_progress_loops += 1
-                last_transition_at = time.time()
-            elif progress is not None and progress != last_progress:
-                last_progress, last_transition_at, unchanged_progress_loops = progress, time.time(), 0
+                if next_progress is not None and next_progress != progress:
+                    last_progress, last_transition_at, unchanged_progress_loops = next_progress, time.time(), 0
+                elif action in ("next", "review"):
+                    unchanged_progress_loops += 1
+                    last_transition_at = time.time()
+                elif progress is not None and progress != last_progress:
+                    last_progress, last_transition_at, unchanged_progress_loops = progress, time.time(), 0
 
-            if unchanged_progress_loops >= 3 and action in ("next", "review"):
-                should_break, validation_recovery_attempts, unchanged_progress_loops, last_transition_at = self._handle_stalled_step(
-                    state, progress, loop, validation_recovery_attempts, unchanged_progress_loops, last_transition_at
-                )
-                if should_break:
-                    break
+                if unchanged_progress_loops >= 3 and action in ("next", "review"):
+                    should_break, validation_recovery_attempts, unchanged_progress_loops, last_transition_at = self._handle_stalled_step(
+                        state, progress, loop, validation_recovery_attempts, unchanged_progress_loops, last_transition_at
+                    )
+                    if should_break:
+                        break
+                    continue
+
+                if action == "submit":
+                    submitted, submit_clicked = self._handle_submit_action(submit_clicked)
+                    if submitted:
+                        break
+            except StaleElementReferenceException as exc:
+                log.warning(f"DOM element became stale during step loop {loop}: {exc}. Retrying step...")
+                time.sleep(0.8)
                 continue
-
-            if action == "submit":
-                submitted, submit_clicked = self._handle_submit_action(submit_clicked)
-                if submitted:
-                    break
 
         if submit_clicked and not submitted:
             self.bot.log_event("easy_apply_flow_stalled", progress=self.get_easy_apply_progress(), loop=loop, reason="submit_clicked_no_confirmation")
             self.bot._dump_failure_snapshot("submit_clicked_no_confirmation")
+            setattr(self.bot, "_current_job_failure_snapshot_taken", True)
         return submitted
 
     def _handle_stalled_step(
@@ -779,6 +936,7 @@ class SubmitFlowMixin:
             if unchanged_loops >= 4 or recovery_attempts >= 2:
                 self.bot.log_event("easy_apply_flow_stalled", progress=progress, loop=loop, reason="validation_blocked", diagnostics=diagnostics)
                 self.bot._dump_failure_snapshot("validation_blocked")
+                setattr(self.bot, "_current_job_failure_snapshot_taken", True)
                 return True, recovery_attempts, unchanged_loops, last_transition
         return False, recovery_attempts, unchanged_loops, last_transition
 

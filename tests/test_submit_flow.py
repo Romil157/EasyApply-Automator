@@ -191,7 +191,7 @@ class TestFixesForSubmitFlowAndSearchPaginationLeak:
         svc = _make_submit_flow_service(
             modal=modal,
             clickable_returns={
-                (By.CSS_SELECTOR, "button[aria-label*='Continue to next step']:not(.artdeco-pagination__button--next)"): next_button,
+                (By.CSS_SELECTOR, "button[aria-label*='Continue to next step']:not(.artdeco-pagination__button--next):not([data-testid*='pagination'])"): next_button,
             },
         )
         svc.get_easy_apply_progress = MagicMock(return_value=0)
@@ -286,6 +286,109 @@ class TestCollectApplyStallDiagnostics:
 
         assert diag["unanswered_radios_count"] == 1
         assert "Please answer this question" in diag["validation_errors"]
+
+
+class TestSDUIConfirmationAndPaginationRegression:
+    def test_open_modal_ignores_background_page_source_confirmation(self):
+        modal = MagicMock()
+        modal.text = "Contact info\nEmail address\nPhone"
+        modal.get_attribute.return_value = "<div>Contact info</div>"
+        modal.find_elements.return_value = []
+
+        svc = _make_submit_flow_service(
+            page_source="<div>Application status Application submitted now</div>",
+            modal=modal,
+        )
+        assert svc.is_submit_confirmation_state() is False
+
+    def test_detect_state_does_not_return_done_with_active_next_and_low_progress(self):
+        modal = MagicMock()
+        modal.text = "Application submitted"
+        modal.get_attribute.return_value = "<div>Application submitted</div>"
+        modal.find_elements.return_value = []
+
+        next_btn = MagicMock()
+        next_btn.text = "Next"
+        next_btn.get_attribute.return_value = "Continue to next step"
+
+        next_selector = (
+            By.CSS_SELECTOR,
+            "button[aria-label*='Continue to next step']:not(.artdeco-pagination__button--next):not([data-testid*='pagination'])",
+        )
+        svc = _make_submit_flow_service(
+            page_source="<div>Application submitted</div>",
+            modal=modal,
+            clickable_returns={next_selector: next_btn},
+        )
+        svc.get_easy_apply_progress = MagicMock(return_value=20)
+        state, details = svc.detect_easy_apply_state()
+        assert state == "next"
+        assert details["is_confirmation"] is False
+        assert details["has_next"] is True
+
+    def test_modal_with_dismiss_button_and_no_native_inputs_is_not_confirmation(self):
+        modal = MagicMock()
+        modal.text = "Step 1: Select resume"
+        modal.get_attribute.return_value = "<div>Select resume</div>"
+
+        dismiss_btn = MagicMock()
+        dismiss_btn.text = "Dismiss"
+
+        def modal_find_elements(by, value):
+            if by == By.TAG_NAME and value == "button":
+                return [dismiss_btn]
+            return []
+
+        modal.find_elements.side_effect = modal_find_elements
+        svc = _make_submit_flow_service(modal=modal)
+        assert svc.is_submit_confirmation_state() is False
+
+    def test_find_action_button_excludes_sdui_pagination_and_stays_scoped_to_modal(self):
+        modal = MagicMock()
+        pagination_btn = MagicMock()
+        pagination_btn.get_attribute.side_effect = (
+            lambda attr: "pagination-controls-next-button-visible" if attr == "data-testid" else ""
+        )
+
+        def find_clickable(selectors, root=None):
+            if root is modal:
+                return None
+            return pagination_btn
+
+        svc = _make_submit_flow_service(modal=modal)
+        svc.bot._find_clickable.side_effect = find_clickable
+        assert svc._find_action_button("next", container=modal) is None
+        assert svc._find_action_button("next", container=None) is None
+
+    def test_next_action_selectors_exclude_sdui_pagination(self):
+        svc = _make_submit_flow_service()
+        selectors = svc._get_action_selectors("next")
+        assert any("pagination" in val for _, val in selectors)
+
+    def test_post_redirect_confirmation_recovers_missing_submit_button_violation(self):
+        import time
+
+        svc = _make_submit_flow_service(
+            page_source="<main><h2>Application status</h2><p>Application submitted</p><p>now</p></main>",
+            modal=None,
+        )
+        svc.bot.max_apply_seconds = 30
+        svc.bot.config = MagicMock()
+        svc.bot.config.follow_company_required = False
+        svc.get_easy_apply_progress = MagicMock(return_value=100)
+        svc.detect_easy_apply_state = MagicMock(
+            return_value=("submit", {"has_modal": False, "has_submit": True, "has_review": False, "has_next": False, "is_confirmation": False, "action_button": MagicMock()})
+        )
+        svc.fill_step_form_fields = MagicMock()
+        svc._try_upload_documents = MagicMock()
+        svc._resolve_step_action = MagicMock(return_value=("submit", []))
+        svc.validate_final_submission_invariants = MagicMock(
+            return_value=(False, ["application_page_unexpected_state: submit button not found"], {})
+        )
+
+        submitted = svc._run_apply_step_loop(loop=0, last_progress=50, last_transition_at=time.time())
+        assert submitted is True
+
 
 
 

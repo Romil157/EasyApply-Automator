@@ -71,14 +71,43 @@ def build_cli_parser() -> argparse.ArgumentParser:
         default=None,
         help="Path to persistent Chrome user profile directory",
     )
+    parser.add_argument(
+        "--profile",
+        type=str,
+        default=None,
+        help="Candidate profile identifier to run (e.g. client_a from .profiles/client_a)",
+    )
     return parser
 
 
 def run_from_config(
     config_path: str = "config.yaml", cli_args: argparse.Namespace | None = None
 ) -> None:
-    run_cfg = load_run_config(config_path)
+    profile_id = cli_args.profile if cli_args and cli_args.profile else "default"
+    effective_config_path = config_path
+
+    if profile_id != "default" and config_path == "config.yaml":
+        from easy_apply_automator.infra.profile_manager import ProfileManager
+
+        pm = ProfileManager()
+        prof_paths = pm.get_profile_paths(profile_id)
+        if prof_paths.config_path.exists():
+            effective_config_path = str(prof_paths.config_path)
+
+    run_cfg = load_run_config(effective_config_path)
     app_config = AppConfig.from_dict(run_cfg.parameters, results_filename=run_cfg.results_filename)
+    app_config.profile_id = profile_id
+
+    if profile_id != "default":
+        from easy_apply_automator.infra.profile_manager import ProfileManager
+
+        pm = ProfileManager()
+        prof_paths = pm.get_profile_paths(profile_id)
+        app_config.cookies_path = str(prof_paths.cookies_path)
+        if prof_paths.qa_path.exists():
+            app_config.ans_yaml_path = str(prof_paths.qa_path)
+        if prof_paths.resume_path.exists():
+            app_config.uploads["Resume"] = str(prof_paths.resume_path)
 
     # Apply CLI overrides if present
     if cli_args:

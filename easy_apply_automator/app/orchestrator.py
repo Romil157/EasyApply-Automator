@@ -89,18 +89,25 @@ class LinkedInEasyApplyOrchestrator(SearchLoopMixin):
         past_ids = load_recent_applied_ids(self.results_filename)
         self.appliedJobIDs = past_ids if past_ids is not None else []
         self.session_failed_ids: set[str] = set()
-        self.results_repo = ResultsRepository(self.results_filename)
+        self.results_repo = ResultsRepository(self.results_filename, profile_id=config.profile_id)
         self.event_logger = EventLogger(self.events_filename)
 
         self.database_related_title_keywords = config.filters.get("database_related", [])
         self.medical_related_keywords = config.filters.get("medical_related", [])
 
-        by_map = {"css": By.CSS_SELECTOR, "xpath": By.XPATH, "id": By.ID, "class": By.CLASS_NAME, "name": By.NAME}
-        self.locator = {
-            k: (by_map.get(v[0], By.CSS_SELECTOR), v[1])
-            for k, v in config.locators.items()
-            if isinstance(v, list) and len(v) == 2
-        }
+        from easy_apply_automator.config.locator_sync import LocatorRegistryService
+
+        self.locator_registry = LocatorRegistryService(
+            local_path="locators.yaml",
+            remote_url=getattr(config, "remote_locators_url", ""),
+            auto_update=getattr(config, "auto_update_locators", False),
+        )
+        if config.locators:
+            for k, v in config.locators.items():
+                if isinstance(v, (list, tuple)) and len(v) == 2:
+                    self.locator_registry.update_locator(k, v[0], v[1], source="config")
+
+        self.locator = self.locator_registry.get_selenium_locators()
 
         self.positions: list[str] = []
         self.locations: list[str] = []
@@ -141,8 +148,20 @@ class LinkedInEasyApplyOrchestrator(SearchLoopMixin):
         self.current_job_first_try_dir: Path | None = None
         self.current_job_debug_step = 0
         self.current_job_failure_count = 0
+        self._current_job_failure_snapshot_taken = False
         self.qa_file: Path | None = None
         self.answers: dict[str, str] = {}
+
+        configured_resume = self.uploads.get("Resume") if isinstance(self.uploads, dict) else self.uploads
+        if configured_resume and str(configured_resume).lower().strip().endswith(".md"):
+            has_pdf_fallback = Path("resume.pdf").exists() or (
+                Path("resumes").exists() and any(Path("resumes").glob("*.pdf"))
+            )
+            if not has_pdf_fallback:
+                log.info(
+                    f"Resume upload is set to '{configured_resume}' (Markdown) with no PDF fallback found; "
+                    "LinkedIn pre-uploaded profile resume will be used."
+                )
 
     def _cleanup_old_debug_snapshots(self, max_keep: int = 50) -> None:
         try:
@@ -341,7 +360,7 @@ class LinkedInEasyApplyOrchestrator(SearchLoopMixin):
                 self._maybe_take_short_break(source="combo_loop")
                 log.info(f"Applying to {position}: {location}")
                 self.log_event("combo_start", position=position, location=location)
-                self.applications_loop(position, f"&location={location}")
+                self.applications_loop(position, location)
 
             if not self.stop_requested and time.time() < self.session_deadline:
                 self.session_failed_ids.clear()
@@ -382,6 +401,7 @@ class LinkedInEasyApplyOrchestrator(SearchLoopMixin):
     def apply_to_job(self, job_id: str) -> bool:
         job_start = time.time()
         self._current_job_timings = {"start_time": job_start, "navigation_ms": 0.0, "form_fill_ms": 0.0}
+        self._current_job_failure_snapshot_taken = False
         self._start_job_debug_trace(job_id)
         self._dump_debug_html("job_open_start")
         t_nav = time.time()
@@ -394,8 +414,7 @@ class LinkedInEasyApplyOrchestrator(SearchLoopMixin):
         if not self._matches_selected_experience_level():
             log.info(f"Skipping job {job_id}: experience level mismatch.")
             self.log_event("job_skipped_experience_level_mismatch", job_id=job_id, title=self.browser.title, selected_experience_level=self.experience_level)
-            self._finish_job_debug_trace()
-            return False
+            return self._record_job_result(job_id, False, False, "experience_level_mismatch", "* Experience level mismatch")
 
         if self._is_similar_jobs_redirect():
             log.info(f"Skipping job {job_id}: redirected to similar jobs collection.")
@@ -517,15 +536,28 @@ class LinkedInEasyApplyOrchestrator(SearchLoopMixin):
         return False, "no_easy_apply_button", "* Doesn't have Easy Apply Button"
 
     def _record_job_result(self, job_id: str, button, result: bool, reason: str, string_easy: str) -> bool:
+        skip_reasons = (
+            "medical_related_title",
+            "blacklisted_title",
+            "title_blacklisted",
+            "blacklisted_company",
+            "database_related_title",
+            "similar_jobs_redirect",
+            "not_relevant",
+            "already_applied",
+            "experience_level_mismatch",
+        )
+        was_attempted = bool(button) and reason not in skip_reasons
         log.info(f"\nPosition {job_id}:\n {self.browser.title} \n {string_easy} \n")
         self.last_job_reason = reason
-        metadata = self._extract_job_metadata(job_id=job_id)
-        self.log_event("job_processed", attempted=bool(button), result=result, reason=reason, easy_apply_button=bool(button), **metadata)
+        metadata = self._extract_job_metadata(job_id=job_id, force_refresh=True)
+        self.log_event("job_processed", attempted=was_attempted, result=result, reason=reason, easy_apply_button=bool(button), **metadata)
 
         timings = getattr(self, "_current_job_timings", {})
         total_latency_ms = round((time.time() - timings.get("start_time", time.time())) * 1000, 2) if timings else 0.0
-        qa_metrics = getattr(getattr(self, "auto_answer", None), "metrics", {})
-        llm_metrics = getattr(getattr(self, "llm_client", None), "metrics", {})
+        qa_metrics = getattr(getattr(self, "auto_answer", None), "qa_metrics", {}) or {}
+        llm_client = getattr(self, "llm_client", None) or getattr(getattr(self, "auto_answer", None), "llm_client", None)
+        llm_metrics = getattr(llm_client, "metrics", {}) or {}
         self.log_event(
             "application_completed",
             job_id=job_id,
@@ -538,21 +570,13 @@ class LinkedInEasyApplyOrchestrator(SearchLoopMixin):
             llm_ms=round(llm_metrics.get("llm_latency_ms", 0.0), 2),
         )
 
-        self.write_to_file(button, job_id, self.browser.title, result, metadata, reason)
-        self._update_session_throughput(reason=reason, attempted=bool(button), result=result)
+        self.write_to_file(button if was_attempted else False, job_id, self.browser.title, result, metadata, reason)
+        self._update_session_throughput(reason=reason, attempted=was_attempted, result=result)
 
         if result:
             if hasattr(self, "circuit_breaker"):
                 self.circuit_breaker.record_success()
-        elif bool(button) and reason not in (
-            "medical_related_title",
-            "blacklisted_title",
-            "title_blacklisted",
-            "blacklisted_company",
-            "similar_jobs_redirect",
-            "not_relevant",
-            "already_applied",
-        ):
+        elif was_attempted:
             if hasattr(self, "circuit_breaker"):
                 tripped = self.circuit_breaker.record_failure()
                 consec = getattr(self.circuit_breaker, "consecutive_failures", 0)
@@ -566,13 +590,18 @@ class LinkedInEasyApplyOrchestrator(SearchLoopMixin):
                 else:
                     log.info(f"Circuit breaker failure recorded: {consec}/{thresh} consecutive failures.")
 
-        if not result and reason not in (
-            "daily_limit_reached",
-            "similar_jobs_redirect",
-            "title_blacklisted",
-            "blacklisted_title",
-            "not_relevant",
-            "already_applied",
+        if (
+            not result
+            and not getattr(self, "_current_job_failure_snapshot_taken", False)
+            and reason not in (
+                "daily_limit_reached",
+                "similar_jobs_redirect",
+                "title_blacklisted",
+                "blacklisted_title",
+                "not_relevant",
+                "already_applied",
+                "experience_level_mismatch",
+            )
         ):
             self._dump_failure_snapshot(f"job_result_{reason}", force_failed_root=(reason == "medical_related_title"))
         self._finish_job_debug_trace()
@@ -615,6 +644,7 @@ class LinkedInEasyApplyOrchestrator(SearchLoopMixin):
                 "already_applied", "title_blacklisted", "medical_related_title",
                 "database_related_title", "not_relevant", "no_easy_apply_button",
                 "blacklisted_title", "blacklisted_company", "similar_jobs_redirect",
+                "experience_level_mismatch",
             ):
                 if job_id_str not in self.appliedJobIDs:
                     self.appliedJobIDs.append(job_id_str)
@@ -824,8 +854,14 @@ class LinkedInEasyApplyOrchestrator(SearchLoopMixin):
             log.debug(f"Error inspecting form groupings: {exc}")
 
     def get_elements(self, element_type) -> list:
-        element = self.locator[element_type]
-        return self.browser.find_elements(element[0], element[1]) if self.is_present(element) else []
+        element = self.locator.get(element_type)
+        if element and self.is_present(element):
+            return self.browser.find_elements(element[0], element[1])
+        if getattr(getattr(self, "config", None), "self_healing_enabled", True) and hasattr(self, "diagnostics"):
+            healed = self.diagnostics.attempt_self_heal(self.browser, element_type)
+            if healed:
+                return healed
+        return []
 
     def is_present(self, locator) -> bool:
         return len(self.browser.find_elements(locator[0], locator[1])) > 0

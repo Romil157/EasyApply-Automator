@@ -149,11 +149,22 @@ class QuestionService(ServiceBase):
 
     def normalize_text_answer(self, question: str, answer: str, input_id: str = "") -> str:
         normalized = (answer or "").strip()
+        q_low = (question or "").lower()
+        if "notice" in q_low and "day" in q_low:
+            if normalized.lower() in ("immediately", "immediate", "asap", "now", ""):
+                return "0"
+            return self.coerce_numeric_answer(question, normalized)
+        if any(k in q_low for k in ("salary", "ctc", "compensation", "in-hand", "in hand")):
+            if not normalized or normalized == "{salary}":
+                if "current" in q_low or "present" in q_low or "recent" in q_low:
+                    return "300000"
+                sal = getattr(self.bot, "salary", "") or ""
+                return str(sal).strip() if str(sal).strip() else "600000"
         if self.looks_numeric_question(question, input_id):
             return self.coerce_numeric_answer(question, normalized)
         if (
-            "phone" in question.lower()
-            or "mobile" in question.lower()
+            "phone" in q_low
+            or "mobile" in q_low
             or "phonenumber" in input_id.lower()
         ) and normalized in ("{phone_number}", "phone_number", ""):
             phone = getattr(self.bot, "phone_number", "") or ""
@@ -163,10 +174,23 @@ class QuestionService(ServiceBase):
             normalized = normalized[1:-1].strip()
         return normalized
 
-    @staticmethod
-    def clean_question_text(question: str) -> str:
+    _VALIDATION_ERROR_MARKERS: tuple[str, ...] = (
+        "invalid input",
+        "please enter a valid answer",
+        "please enter a valid number",
+        "please enter a valid",
+        "this field is required",
+        "field is required",
+        "required field",
+    )
+
+    @classmethod
+    def clean_question_text(cls, question: str) -> str:
         q = (question or "").strip()
         q = re.sub(r"(?i)\bplease enter a valid answer\b", "", q)
+        q = re.sub(r"(?i)\bplease enter a valid number\b", "", q)
+        q = re.sub(r"(?i)\binvalid input\b", "", q)
+        q = re.sub(r"(?i)\bthis field is required\b", "", q)
         q = re.sub(r"\b\d+[\d,]*\s*/\s*[\d,]+(?:\s*characters?)?\b", "", q)
         q = re.sub(r"\b\d+[\d,]*\s+of\s+[\d,]+(?:\s*characters?)?\b", "", q, flags=re.I)
         q = re.sub(r"/\s*[\d,]+(?:\s*characters?)?", "", q)
@@ -175,6 +199,8 @@ class QuestionService(ServiceBase):
         q = re.sub(r"(.{10,})\s*\1+", r"\1", q)
         q = re.sub(r"\s+", " ", q).strip()
         if re.match(r"^[\s\d/ofcharacters,.-]*$", q, flags=re.I):
+            return ""
+        if q.lower() in cls._VALIDATION_ERROR_MARKERS:
             return ""
         return q
 
@@ -192,35 +218,71 @@ class QuestionService(ServiceBase):
             aliases.update({"no", "n"})
         return aliases
 
+    @staticmethod
+    def get_radio_option_text(field, radio) -> str:
+        """Extracts option text for both standard and SDUI radio buttons.
+
+        LinkedIn SDUI renders an empty <label for='...'> and places option text
+        ('Yes'/'No') in a sibling <div><p>...</p></div> next to the input wrapper.
+        """
+        rid = (radio.get_attribute("id") or "").strip()
+        if rid and field is not None:
+            try:
+                label = field.find_element(By.CSS_SELECTOR, f"label[for='{rid}']")
+                ltxt = (label.text or "").strip()
+                if ltxt:
+                    return ltxt
+            except Exception:
+                pass
+
+        for xpath in (
+            "./ancestor::*[@role='radio'][1]",
+            "./parent::div/following-sibling::div//p",
+            "./parent::div/following-sibling::div",
+            "./parent::*/following-sibling::*",
+        ):
+            try:
+                els = radio.find_elements(By.XPATH, xpath)
+                for el in els:
+                    txt = (getattr(el, "text", "") or "").strip()
+                    if txt and len(txt) <= 80:
+                        return re.sub(r"\s+", " ", txt)
+            except Exception:
+                continue
+
+        try:
+            container = radio.find_element(By.XPATH, "./ancestor::*[@role='radio'][1] | ./parent::*")
+            ctxt = (getattr(container, "text", "") or "").strip()
+            if ctxt and len(ctxt) <= 80:
+                return re.sub(r"\s+", " ", ctxt)
+        except Exception:
+            pass
+
+        value = (radio.get_attribute("value") or "").strip()
+        if value and value.lower() != "on":
+            return value
+
+        aria = (radio.get_attribute("aria-label") or "").strip()
+        if aria and (aria.lower() in {"yes", "no", "true", "false", "1", "0"} or len(aria) <= 25):
+            return aria
+
+        return ""
+
     def radio_matches_answer(self, field, radio, answer: str) -> bool:
         aliases = self.answer_aliases(answer)
         if not aliases:
             return False
 
         candidates: list[str] = []
+        opt_text = self.get_radio_option_text(field, radio).lower()
+        if opt_text:
+            candidates.append(opt_text)
         value = (radio.get_attribute("value") or "").strip().lower()
-        aria = (radio.get_attribute("aria-label") or "").strip().lower()
-        rid = (radio.get_attribute("id") or "").strip()
-        if value:
+        if value and value != "on":
             candidates.append(value)
+        aria = (radio.get_attribute("aria-label") or "").strip().lower()
         if aria and aria in aliases:
             candidates.append(aria)
-        if rid:
-            try:
-                label = field.find_element(By.CSS_SELECTOR, f"label[for='{rid}']")
-                ltxt = (label.text or "").strip().lower()
-                if ltxt:
-                    candidates.append(ltxt)
-            except NoSuchElementException as exc:
-                log.debug(f"Label element for rid '{rid}' not found: {exc}")
-
-        try:
-            container = radio.find_element(By.XPATH, "./ancestor::*[@role='radio'][1] | ./parent::*")
-            ctxt = (container.text or "").strip().lower()
-            if ctxt:
-                candidates.append(ctxt)
-        except Exception:
-            pass
 
         for c in candidates:
             c_norm = re.sub(r"\s+", " ", c)
@@ -438,7 +500,11 @@ class QuestionService(ServiceBase):
             for line in lines:
                 l_clean = self.clean_question_text(line)
                 l_low = l_clean.lower()
-                if l_low not in ("yes", "no", "true", "false", "required", "select an option") and len(l_clean) > 3:
+                if (
+                    l_low not in ("yes", "no", "true", "false", "required", "select an option", "")
+                    and l_low not in self._VALIDATION_ERROR_MARKERS
+                    and len(l_clean) > 3
+                ):
                     return l_clean
             return cleaned
 
@@ -490,7 +556,8 @@ class QuestionService(ServiceBase):
         if rid:
             try:
                 label_el = field.find_element(By.CSS_SELECTOR, f"label[for='{rid}']")
-                if label_el.is_displayed():
+                lbl_text = (label_el.text or "").strip()
+                if label_el.is_displayed() and lbl_text:
                     self.bot._safe_click(label_el)
                     clicked = True
             except Exception:
@@ -499,6 +566,15 @@ class QuestionService(ServiceBase):
         if not clicked and target_container is not None and target_container.is_displayed():
             self.bot._safe_click(target_container)
             clicked = True
+
+        if not clicked:
+            try:
+                row_opt = radio.find_element(By.XPATH, "./parent::div/following-sibling::div")
+                if row_opt.is_displayed():
+                    self.bot._safe_click(row_opt)
+                    clicked = True
+            except Exception:
+                pass
 
         if not clicked:
             self.bot._safe_click(radio)
@@ -592,21 +668,7 @@ class QuestionService(ServiceBase):
                         radio_labels = []
                         for r in radios:
                             rid = r.get_attribute("id") or ""
-                            rtxt = ""
-                            if rid:
-                                try:
-                                    lbl = field.find_element(By.CSS_SELECTOR, f"label[for='{rid}']")
-                                    rtxt = (lbl.text or "").strip().lower()
-                                except Exception:
-                                    pass
-                            if not rtxt:
-                                try:
-                                    container = r.find_element(By.XPATH, "./ancestor::*[@role='radio'][1] | ./parent::*")
-                                    rtxt = (container.text or "").strip().lower()
-                                except Exception:
-                                    pass
-                            if not rtxt:
-                                rtxt = (r.get_attribute("value") or "").strip().lower()
+                            rtxt = self.get_radio_option_text(field, r).lower()
                             radio_labels.append((r, rid, rtxt))
 
                         all_labels = {lbl for _, _, lbl in radio_labels if lbl}

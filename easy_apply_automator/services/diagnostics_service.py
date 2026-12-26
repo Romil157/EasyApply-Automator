@@ -6,14 +6,21 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from bs4 import BeautifulSoup
+from selenium.webdriver.common.by import By
 
 from .base import ServiceBase
+from .self_healing import SelfHealingEngine
 
 
 class DiagnosticsService(ServiceBase):
     """Logs browser page states, HTML screenshots, and stack traces when applying fails."""
+
+    def __init__(self, bot: Any) -> None:
+        super().__init__(bot)
+        self.self_healing = SelfHealingEngine(log=getattr(self.bot, "log", None))
 
     @staticmethod
     def sanitize_for_path(value: str) -> str:
@@ -123,9 +130,9 @@ class DiagnosticsService(ServiceBase):
             pass
         self.bot.log_event("debug_failure_snapshot", reason=reason, job_id=self.bot.current_job_id, debug_dir=str(failure_dir))
 
-    def extract_job_metadata(self, job_id: str | None = None) -> dict:
+    def extract_job_metadata(self, job_id: str | None = None, force_refresh: bool = False) -> dict:
         jid = str(job_id or self.bot.current_job_id or "")
-        if jid and getattr(self.bot, "_cached_job_metadata_id", None) == jid:
+        if not force_refresh and jid and getattr(self.bot, "_cached_job_metadata_id", None) == jid:
             cached = getattr(self.bot, "_cached_job_metadata", None)
             if cached is not None:
                 return dict(cached)
@@ -159,6 +166,32 @@ class DiagnosticsService(ServiceBase):
             ".topcard__flavor--bullet", ".jobs-unified-top-card__bullet",
             ".jobs-unified-top-card__workplace-type", ".job-details-jobs-unified-top-card__bullet",
         ])
+
+        if not title_from_page or not company_from_page or not location_from_page:
+            sdui_panel = soup.select_one("[data-sdui-screen*='JobDetails']")
+            if sdui_panel is not None:
+                leading_ps: list[str] = []
+                for p in sdui_panel.find_all("p"):
+                    txt = p.get_text(" ", strip=True)
+                    if not txt:
+                        continue
+                    low = txt.lower()
+                    if low in ("about the job", "application status", "application submitted"):
+                        break
+                    leading_ps.append(txt)
+                    if len(leading_ps) >= 5:
+                        break
+                if not company_from_page and len(leading_ps) >= 1:
+                    company_from_page = leading_ps[0]
+                if not title_from_page and len(leading_ps) >= 2:
+                    title_from_page = leading_ps[1]
+                if not location_from_page:
+                    for p_txt in leading_ps[1:]:
+                        if "·" in p_txt:
+                            cand_loc = p_txt.split("·", 1)[0].strip()
+                            if cand_loc and len(cand_loc) <= 80:
+                                location_from_page = cand_loc
+                                break
 
         def normalize_salary(val: str) -> str:
             return re.sub(r"\s+", " ", val).strip(" ,;:-")
@@ -280,3 +313,64 @@ class DiagnosticsService(ServiceBase):
         except Exception:
             pass
         return None
+
+    def attempt_self_heal(
+        self,
+        driver: Any,
+        element_type: str,
+        original_selector: tuple[str, str] | None = None,
+        root: Any = None,
+    ) -> list[Any]:
+        """Attempts to repair a failed element selector via heuristics or LLM reasoning."""
+        if not getattr(getattr(self.bot, "config", None), "self_healing_enabled", True):
+            return []
+
+        orig = original_selector
+        if orig is None and hasattr(self.bot, "locator") and isinstance(self.bot.locator, dict):
+            orig = self.bot.locator.get(element_type)
+
+        llm_engine = getattr(self.bot, "qa_engine", None)
+        llm = getattr(llm_engine, "llm_client", None) if llm_engine else None
+
+        result = self.self_healing.attempt_heal(
+            driver=driver,
+            target_key=element_type,
+            original_selector=orig,
+            llm_client=llm,
+            root=root,
+        )
+
+        if result is None:
+            return []
+
+        element, (new_strategy, new_selector) = result
+
+        # Hot-swap locator in registry and bot.locator
+        if hasattr(self.bot, "locator_registry") and self.bot.locator_registry is not None:
+            self.bot.locator_registry.update_locator(
+                key=element_type,
+                strategy=new_strategy,
+                selector=new_selector,
+                source="self_healed",
+            )
+        if hasattr(self.bot, "locator") and isinstance(self.bot.locator, dict):
+            by_map = {
+                "css": By.CSS_SELECTOR,
+                "xpath": By.XPATH,
+                "id": By.ID,
+                "class": By.CLASS_NAME,
+                "name": By.NAME,
+            }
+            by_val = by_map.get(new_strategy.lower(), By.CSS_SELECTOR)
+            self.bot.locator[element_type] = (by_val, new_selector)
+
+        # Log structured telemetry event
+        self.bot.log_event(
+            "selector_self_healed",
+            element_type=element_type,
+            original_selector=orig,
+            healed_strategy=new_strategy,
+            healed_selector=new_selector,
+        )
+
+        return [element]

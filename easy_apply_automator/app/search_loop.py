@@ -55,7 +55,7 @@ class SearchLoopMixin:
                 self.browser.maximize_window()
             except Exception:
                 pass
-        self.browser, _ = self.next_jobs_page(
+        self.browser, jobs_per_page = self.next_jobs_page(
             position, location, jobs_per_page, experience_level=self.experience_level
         )
         log.info("Looking for jobs.. Please wait..")
@@ -160,6 +160,8 @@ class SearchLoopMixin:
             (By.CSS_SELECTOR, "[data-occludable-job-id]"),
             (By.CSS_SELECTOR, "[data-job-id]"),
             (By.CSS_SELECTOR, "div.job-card-list"),
+            (By.CSS_SELECTOR, "div[role='button'][componentkey^='job-card-component-ref-']"),
+            (By.CSS_SELECTOR, "[componentkey^='job-card-component-ref-']"),
             (By.XPATH, "//div[@data-job-id]"),
         ]
 
@@ -175,7 +177,8 @@ class SearchLoopMixin:
         for el in raw_elements:
             try:
                 text = (el.text or "").strip()
-                if "Applied" in text or (text and text in self.blacklist):
+                is_card_applied = bool(re.search(r"(?:^|\n|\s|\u00b7)Applied\s*(?:\n|\u00b7|$)", text))
+                if is_card_applied or (text and text in self.blacklist):
                     continue
 
                 jid = (
@@ -184,6 +187,11 @@ class SearchLoopMixin:
                     or el.get_attribute("data-entity-urn")
                     or ""
                 ).strip()
+                if not jid or not jid.isdigit():
+                    ck = (el.get_attribute("componentkey") or "").strip()
+                    m_ck = re.search(r"job-card-component-ref-(\d+)", ck)
+                    if m_ck:
+                        jid = m_ck.group(1)
 
                 if not jid or jid == "search" or not jid.isdigit():
                     try:
@@ -338,7 +346,7 @@ class SearchLoopMixin:
                 """
                 return (function() {
                     const cards = document.querySelectorAll(
-                        "li.jobs-search-results__list-item, div.job-card-container, div[data-job-id], [data-occludable-job-id], div.job-card-list"
+                        "li.jobs-search-results__list-item, div.job-card-container, div[data-job-id], [data-occludable-job-id], div.job-card-list, div[role='button'][componentkey^='job-card-component-ref-'], [componentkey^='job-card-component-ref-']"
                     );
                     const results = [];
                     const seen = new Set();
@@ -350,6 +358,11 @@ class SearchLoopMixin:
                             card.getAttribute("data-entity-urn") ||
                             ""
                         ).trim();
+                        if (!jid || !/^\\d+$/.test(jid)) {
+                            const ck = (card.getAttribute("componentkey") || "").trim();
+                            const mCk = ck.match(/job-card-component-ref-(\\d+)/);
+                            if (mCk) jid = mCk[1];
+                        }
                         if (!jid || !/^\\d+$/.test(jid)) {
                             const link = card.querySelector("a[data-job-id], a[href*='/jobs/view/']");
                             if (link) {
@@ -378,8 +391,28 @@ class SearchLoopMixin:
                             company = (compEl.innerText || compEl.textContent || "").trim();
                         }
 
+                        if (!title || !company) {
+                            const pEls = Array.from(card.querySelectorAll("p"));
+                            if (!title && pEls.length >= 1) {
+                                const hiddenSpan = pEls[0].querySelector("span[aria-hidden='true']");
+                                let rawTitle = hiddenSpan ? (hiddenSpan.innerText || hiddenSpan.textContent || "") : (pEls[0].innerText || pEls[0].textContent || "");
+                                rawTitle = rawTitle.replace(/^Selected,\\s*/i, "").trim();
+                                const parts = rawTitle.split(/\\s+/).filter(Boolean);
+                                if (!hiddenSpan && parts.length >= 2 && parts.length % 2 === 0) {
+                                    const half = parts.length / 2;
+                                    const firstHalf = parts.slice(0, half).join(" ");
+                                    const secondHalf = parts.slice(half).join(" ");
+                                    if (firstHalf === secondHalf) rawTitle = firstHalf;
+                                }
+                                title = rawTitle;
+                            }
+                            if (!company && pEls.length >= 2) {
+                                company = (pEls[1].innerText || pEls[1].textContent || "").trim();
+                            }
+                        }
+
                         const text = (card.innerText || card.textContent || "").trim();
-                        const applied = text.includes("Applied");
+                        const applied = /(?:^|\\n|\\s|\\u00b7)Applied\\s*(?:\\n|\\u00b7|$)/.test(text);
                         const hasEasyApply = text.includes("Easy Apply") || !!card.querySelector("[aria-label*='Easy Apply'], .job-card-container__apply-method");
 
                         results.push({
@@ -404,6 +437,8 @@ class SearchLoopMixin:
         """High-throughput apply loop processing pre-extracted job cards with zero extra DOM queries."""
         if not hasattr(self, "_seen_session_job_ids"):
             self._seen_session_job_ids = set()
+        if not hasattr(self, "_seen_session_role_keys"):
+            self._seen_session_role_keys: set[tuple[str, str]] = set()
 
         perf_mode = (
             getattr(getattr(self, "config", None), "performance_mode", None)
@@ -479,9 +514,21 @@ class SearchLoopMixin:
                         self.log_event("job_skipped_not_relevant", job_id=job_id, title=card_title, relevance_score=score)
                         continue
 
+            role_key: tuple[str, str] | None = None
+            if title and company:
+                norm_company = re.sub(r"\s+", " ", company.strip().lower())
+                norm_title = re.sub(r"\s+", " ", title.strip().lower())
+                role_key = (norm_company, norm_title)
+                if role_key in self._seen_session_role_keys:
+                    log.info(f"Pre-filter skipping job {job_id} ('{card_title}'): duplicate repost in session.")
+                    self.log_event("job_skipped_seen_recently", job_id=job_id, title=card_title, reason="duplicate_company_title_in_session")
+                    continue
+
             applied = self.apply_to_job(job_id)
             last_reason = getattr(self, "last_job_reason", None)
             if applied:
+                if role_key is not None:
+                    self._seen_session_role_keys.add(role_key)
                 log.info(f"Applied to {job_id}")
             elif last_reason in (
                 "similar_jobs_redirect",
@@ -502,6 +549,8 @@ class SearchLoopMixin:
     def apply_loop(self, job_ids: dict[str, str]) -> None:
         if not hasattr(self, "_seen_session_job_ids"):
             self._seen_session_job_ids = set()
+        if not hasattr(self, "_seen_session_role_keys"):
+            self._seen_session_role_keys: set[tuple[str, str]] = set()
 
         card_titles = self._extract_card_titles()
 
@@ -640,7 +689,7 @@ class SearchLoopMixin:
             "start": str(jobs_per_page),
         }
         if location:
-            loc_clean = location.lstrip("&location=")
+            loc_clean = location.removeprefix("&location=")
             if loc_clean:
                 params["location"] = loc_clean
 
@@ -688,12 +737,17 @@ class SearchLoopMixin:
             "manager",
             "chief",
             "team lead",
+            "expert",
+            "architect",
+            "member of technical staff",
         )
 
-        # If applying strictly to internships or entry level, block explicit senior titles
+        # If applying strictly to internships or entry level, block explicit senior titles and 3+ yrs requirements
         if set(self.experience_level).issubset({1, 2}):
             for marker in senior_markers:
                 if re.search(rf"\b{re.escape(marker)}\b", title):
                     return False
+            if re.search(r"(?:^|[\s_\-/|(])(?:[3-9]|\d{2,})\s*\+?\s*(?:yrs?|years?)\b", title):
+                return False
 
         return True

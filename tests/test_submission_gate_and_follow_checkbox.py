@@ -335,6 +335,71 @@ class TestCentralizedSubmissionGate:
         assert gate_ok is True
         assert len(violations) == 0
 
+    def test_missing_checkbox_allows_submission_when_not_required(self):
+        """Missing checkbox allows submission when follow_company_required=False."""
+        svc = _build_test_service([])  # Empty page - no follow checkbox
+        submit_btn = _create_mock_element(
+            "button",
+            attrs={"aria-label": "Submit application"},
+            text="Submit application",
+            enabled=True,
+            displayed=True,
+        )
+        svc._find_action_button = MagicMock(return_value=submit_btn)
+        gate_ok, violations, _ = svc.validate_final_submission_invariants(require_follow_checkbox=False)
+        assert gate_ok is True
+        assert len(violations) == 0
+
+
+class TestEventLoggerSerialization:
+    def test_event_logger_handles_webelement_serialization(self, tmp_path):
+        import json
+
+        from easy_apply_automator.observability.events import EventLogger
+
+        events_file = str(tmp_path / "events.jsonl")
+        logger = EventLogger(events_file)
+
+        mock_elem = MagicMock()
+        mock_elem.tag_name = "button"
+
+        logger.log_event("easy_apply_state", state="next", action_button=mock_elem)
+
+        with open(events_file, encoding="utf-8") as f:
+            lines = f.readlines()
+        assert len(lines) == 1
+        data = json.loads(lines[0])
+        assert data["event"] == "easy_apply_state"
+        assert "<WebElement tag=button>" in data["action_button"]
+
+
+class TestStaleElementRecovery:
+    def test_step_loop_recovers_from_stale_element(self):
+        import time
+
+        from selenium.common.exceptions import StaleElementReferenceException
+
+        bot = MagicMock()
+        bot.max_apply_seconds = 20
+        svc = ApplyFlowService.__new__(ApplyFlowService)
+        svc.bot = bot
+
+        call_count = 0
+
+        def flakey_detect():
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                raise StaleElementReferenceException("stale element reference in frame")
+            return "done", {"action_button": None}
+
+        svc.detect_easy_apply_state = flakey_detect
+        svc.get_easy_apply_progress = MagicMock(return_value=100)
+
+        submitted = svc._run_apply_step_loop(loop=0, last_progress=None, last_transition_at=time.time())
+        assert submitted is True
+        assert call_count == 2
+
 
 class TestQuestionAndRulePersistenceGuards:
     def test_clean_question_text_ignores_character_counters(self):
